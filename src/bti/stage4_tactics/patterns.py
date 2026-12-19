@@ -52,9 +52,16 @@ def _is_backhand_zone(zone: str, opp_handedness: str) -> bool:
 
 
 def _is_clean_stroke(ev: StrokeEvent) -> bool:
+    """Stroke-level cleanliness for live commentary windows.
+
+    Note: Stage 4 statistical transition matrices (`engine.py`) still exclude entire
+    `INCOMPLETE_RALLY` rallies by default. In live commentary (`patterns.py`), strokes
+    occurring *before* a trailing `CAMERA_CUT_MID_RALLY` remain clean if they have no
+    stroke-level conflicts or abstentions, while the cut stroke itself (`requires_human_review=True`)
+    emits a single `PATTERN_SUPPRESSED` notice instead of spamming every prior stroke.
+    """
     return (
-        ev.rally_status == "COMPLETE"
-        and not ev.audit.requires_human_review
+        not ev.audit.requires_human_review
         and ev.inferred.inference_status == "ACCEPTED"
         and ev.inferred.canonical_action != "UNKNOWN"
     )

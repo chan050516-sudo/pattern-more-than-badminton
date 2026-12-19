@@ -867,7 +867,11 @@ body,
 
 .strokes-table tbody tr.active-row {
   background: #ecece6;
-  box-shadow: inset 3px 0 0 var(--ink) !important;
+}
+
+.strokes-table tbody tr.active-row td:first-child {
+  border-left: 3px solid var(--ink);
+  padding-left: 5px;
 }
 
 .strokes-table td {

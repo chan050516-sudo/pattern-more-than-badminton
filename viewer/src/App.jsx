@@ -56,14 +56,42 @@ function formatClockTenths(sec) {
   return `${m.toString().padStart(2, "0")}:${r}`;
 }
 
+function getStrokeAuditInfo(ev) {
+  if (!ev) {
+    return { status: "clean", chipLabel: "CLEAN", bannerText: "AUDIT STATUS: CLEAN VERIFIED" };
+  }
+  const flags = Array.from(new Set(ev.audit?.rule_conflict_flags || []));
+  const isAbstain =
+    ev.inferred.inference_status !== "ACCEPTED" || ev.inferred.canonical_action === "UNKNOWN";
+
+  if (isAbstain) {
+    const parts = flags.length ? [...flags, "INFERENCE_ABSTAIN"] : ["INFERENCE_ABSTAIN"];
+    return {
+      status: "abstain",
+      chipLabel: "ABSTAIN",
+      bannerText: `AUDIT FLAGS: ${Array.from(new Set(parts)).join(" · ")}`,
+    };
+  }
+  if (ev.audit?.requires_human_review || flags.length > 0) {
+    const parts = flags.length ? flags : ["HUMAN_REVIEW_REQUIRED"];
+    return {
+      status: "audit",
+      chipLabel: "AUDIT",
+      bannerText: `AUDIT FLAGS: ${parts.join(" · ")}`,
+    };
+  }
+  return {
+    status: "clean",
+    chipLabel: "CLEAN",
+    bannerText:
+      ev.rally_status !== "COMPLETE"
+        ? "AUDIT STATUS: CLEAN STROKE (RALLY CUT AT END)"
+        : "AUDIT STATUS: CLEAN VERIFIED",
+  };
+}
+
 function getStrokeStatus(ev) {
-  if (ev.inferred.inference_status !== "ACCEPTED" || ev.inferred.canonical_action === "UNKNOWN") {
-    return "abstain";
-  }
-  if (ev.audit.requires_human_review || ev.rally_status !== "COMPLETE") {
-    return "audit";
-  }
-  return "clean";
+  return getStrokeAuditInfo(ev).status;
 }
 
 function formatHeightShort(h) {
@@ -403,7 +431,7 @@ export default function App() {
             setShardReadyTick((t) => t + 1);
           }
         })
-        .catch(() => {})
+        .catch(() => { })
         .finally(() => loadingShardRef.current.delete(cacheKey));
     }
     return null;
@@ -718,7 +746,7 @@ export default function App() {
       const stepSec = 1 / Math.max(15, liveState.fps || 30);
       if (e.code === "Space") {
         e.preventDefault();
-        if (video.paused) video.play().catch(() => {});
+        if (video.paused) video.play().catch(() => { });
         else video.pause();
       } else if (e.code === "ArrowRight") {
         e.preventDefault();
@@ -784,16 +812,13 @@ export default function App() {
 
   const top3Probs = activeEvent?.inferred?.action_probs
     ? Object.entries(activeEvent.inferred.action_probs)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
     : [];
 
-  const activeStatus = activeEvent ? getStrokeStatus(activeEvent) : "clean";
-  const flagText = activeEvent?.audit?.rule_conflict_flags?.length
-    ? `AUDIT FLAGS: ${activeEvent.audit.rule_conflict_flags.join(" · ")}`
-    : activeStatus === "abstain"
-    ? "AUDIT FLAGS: INFERENCE_ABSTAIN"
-    : "AUDIT STATUS: CLEAN VERIFIED";
+  const activeAudit = useMemo(() => getStrokeAuditInfo(activeEvent), [activeEvent]);
+  const activeStatus = activeAudit.status;
+  const flagText = activeAudit.bannerText;
 
   // Shot arrow coordinates on 2D radar (hitter -> opponent)
   const radarShotArrow = useMemo(() => {
@@ -911,9 +936,8 @@ export default function App() {
             {/* Top-right compact frame telemetry HUD */}
             <div className="hud-top-right">
               {liveState.inMainCam
-                ? `f=${liveState.frameIdx ?? "-"} · ${formatClockTenths(currentSec)} · ${
-                    SHUTTLE_STATE[liveState.shuttleState].name
-                  } · ${activeRallyId ? `R${activeRallyId}` : "-"}`
+                ? `f=${liveState.frameIdx ?? "-"} · ${formatClockTenths(currentSec)} · ${SHUTTLE_STATE[liveState.shuttleState].name
+                } · ${activeRallyId ? `R${activeRallyId}` : "-"}`
                 : `${formatClockTenths(currentSec)} · ${activeRallyId ? `R${activeRallyId}` : "-"}`}
             </div>
 
@@ -1001,7 +1025,7 @@ export default function App() {
                     key={r.rally_id}
                     className={`rally-chip ${extraCls} ${r.rally_id === activeRallyId ? "active" : ""}`}
                     onClick={() => jumpToSec(r.start_sec)}
-                    title={`Rally #${r.rally_id} (${r.n_strokes} strokes)`}
+                    title={`Rally #${r.rally_id} (${r.n_strokes} strokes · ${r.rally_status} · review=${r.n_review}, abstain=${r.n_abstain})`}
                   >
                     R{r.rally_id}
                   </button>
@@ -1107,9 +1131,8 @@ export default function App() {
               </div>
 
               <div
-                className={`audit-strip ${
-                  activeStatus === "abstain" ? "error" : activeStatus === "audit" ? "warn" : "clean"
-                }`}
+                className={`audit-strip ${activeStatus === "abstain" ? "error" : activeStatus === "audit" ? "warn" : "clean"
+                  }`}
                 title={flagText}
               >
                 {flagText}
@@ -1190,7 +1213,7 @@ export default function App() {
                         className={`ledger-row ${isLive ? "live" : ""}`}
                         onClick={() => {
                           setExpandedPatternId(isOpen ? null : p.pattern_id);
-                          jumpToSec(Math.max(0, p.start_sec - 0.25));
+                          jumpToSec(Math.max(0, p.start_sec));
                         }}
                       >
                         <div className="ledger-row-main">

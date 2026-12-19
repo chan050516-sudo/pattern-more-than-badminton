@@ -80,8 +80,10 @@ class TrackNetV3Runner:
         frame_indices: Sequence[int],
         frames_bgr: Sequence[np.ndarray],
         median_rgb_resized: np.ndarray | None = None,
-        batch_size: int = 4,
+        batch_size: int = 8,
         ensemble: bool = True,
+        sliding_step: int | None = None,
+        use_fp16: bool = True,
         min_extract_conf: float = 0.05,
     ) -> list[RawShuttleDetection]:
         """Run TrackNetV3 over a contiguous list of BGR frames.
@@ -91,8 +93,11 @@ class TrackNetV3Runner:
             frames_bgr: Sequence of BGR uint8 frames (H, W, 3).
             median_rgb_resized: Optional precomputed median RGB image of shape (3, 288, 512) uint8/float32.
                                 If None, computed from `frames_bgr`.
-            batch_size: Mini-batch size (4 keeps RTX 2050 4GB VRAM comfortably safe).
-            ensemble: If True, uses sliding_step=1 center-weighted temporal ensemble.
+            batch_size: Mini-batch size (8 with FP16 fits comfortably inside RTX 2050 4GB VRAM).
+            ensemble: If True and `sliding_step` is None, uses sliding_step=4 (2x temporal ensemble);
+                      if False, uses sliding_step=seq_len (non-overlap).
+            sliding_step: Explicit sliding stride (1..seq_len). Overrides `ensemble` when provided.
+            use_fp16: Enable CUDA FP16 autocast for ~2-3x speedup and ~50% lower VRAM.
             min_extract_conf: Minimum heatmap peak below which (x, y) is left as None.
         """
         n = len(frames_bgr)
@@ -122,7 +127,10 @@ class TrackNetV3Runner:
         frames_chw = np.moveaxis(resized_rgb, -1, 1).astype(np.float32) / 255.0  # (N, 3, H, W)
 
         # Build sliding windows
-        step = 1 if ensemble else self.seq_len
+        if sliding_step is not None:
+            step = max(1, min(self.seq_len, int(sliding_step)))
+        else:
+            step = max(1, self.seq_len // 2) if ensemble else self.seq_len
         windows: list[list[int]] = []
         if n < self.seq_len:
             pad = list(range(n)) + [n - 1] * (self.seq_len - n)
@@ -135,7 +143,8 @@ class TrackNetV3Runner:
 
         hm_acc = np.zeros((n, TRACKNET_HEIGHT, TRACKNET_WIDTH), dtype=np.float32)
         wt_acc = np.zeros((n,), dtype=np.float32)
-        pos_weights = _triangular_weights(self.seq_len) if ensemble else np.ones(self.seq_len, dtype=np.float32)
+        pos_weights = _triangular_weights(self.seq_len) if step < self.seq_len else np.ones(self.seq_len, dtype=np.float32)
+        amp_enabled = bool(use_fp16 and self.device.type == "cuda")
 
         for b_start in range(0, len(windows), batch_size):
             batch_wins = windows[b_start : b_start + batch_size]
@@ -151,12 +160,14 @@ class TrackNetV3Runner:
                     x_np[bi] = frames_chw[win].reshape(self.seq_len * 3, TRACKNET_HEIGHT, TRACKNET_WIDTH)
 
             x_t = torch.from_numpy(x_np).to(self.device, non_blocking=True)
-            y_t = self.model(x_t).detach().cpu().numpy()  # (B, L, H, W)
+            with torch.amp.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
+                y_t = self.model(x_t)
+            y_np = y_t.float().detach().cpu().numpy()  # (B, L, H, W)
 
             for bi, win in enumerate(batch_wins):
                 for li, f_local in enumerate(win):
                     w = float(pos_weights[li])
-                    hm_acc[f_local] += w * y_t[bi, li]
+                    hm_acc[f_local] += w * y_np[bi, li]
                     wt_acc[f_local] += w
 
         detections: list[RawShuttleDetection] = []

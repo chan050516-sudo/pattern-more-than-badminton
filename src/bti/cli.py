@@ -1,4 +1,4 @@
-"""CLI entrypoint for Badminton Tactical Intelligence (BTI)."""
+"""CLI entrypoint for Badminton Tactical Intelligence (BTI v3.1.1)."""
 
 from __future__ import annotations
 
@@ -7,24 +7,57 @@ import json
 from pathlib import Path
 
 from bti.io.video_reader import inspect_video
-from bti.schemas import SegmentsManifest, TacticalIRDocument
+from bti.schemas import PlayerInfo, SegmentsManifest, TacticalIRDocument
+from bti.stage0_shot_gate import Stage0Config, run_stage0_gate
+from bti.stage1_perception.court import CourtCalibration
+from bti.stage1_perception.pipeline import Stage1Config, run_stage1_perception
+from bti.stage2_events import HitDetectorConfig, compile_match_tactical_ir
+from bti.viz import render_match_debug_highlights
+
+
+def _parse_corners(raw: str) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
+    parts = [float(x.strip()) for x in raw.split(",")]
+    if len(parts) != 8:
+        raise ValueError("Expected 8 comma-separated numbers: tl_x,tl_y,tr_x,tr_y,bl_x,bl_y,br_x,br_y")
+    return (
+        (parts[0], parts[1]),
+        (parts[2], parts[3]),
+        (parts[4], parts[5]),
+        (parts[6], parts[7]),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="bti",
-        description="Badminton Tactical Intelligence (v3.1) CLI",
+        description="Badminton Tactical Intelligence (v3.1.1) Broadcast-to-Tactical-IR Compiler",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_info = sub.add_parser("video-info", help="Inspect container PTS and stream metadata")
     p_info.add_argument("video", type=Path)
 
-    p_val_ir = sub.add_parser("validate-ir", help="Validate a match_tactical_ir.json file against v3.1 schema")
+    p_val_ir = sub.add_parser("validate-ir", help="Validate match_tactical_ir.json against v3.1.1 schema")
     p_val_ir.add_argument("path", type=Path)
 
-    p_val_seg = sub.add_parser("validate-segments", help="Validate a segments.json file against v3.1 schema")
+    p_val_seg = sub.add_parser("validate-segments", help="Validate segments.json against v3.1 schema")
     p_val_seg.add_argument("path", type=Path)
+
+    p_comp = sub.add_parser("compile", help="Compile a raw BWF singles video through Stage 0 -> 1 -> 2 -> Debug Video")
+    p_comp.add_argument("video", type=Path, help="Raw unedited BWF singles MP4/MKV")
+    p_comp.add_argument("--match-id", type=str, required=True)
+    p_comp.add_argument("--out-dir", type=Path, required=True)
+    p_comp.add_argument("--corners", type=str, required=True, help="tl_x,tl_y,tr_x,tr_y,bl_x,bl_y,br_x,br_y")
+    p_comp.add_argument("--corners-type", choices=["singles", "doubles"], default="doubles")
+    p_comp.add_argument("--p1-name", type=str, default="Player_1")
+    p_comp.add_argument("--p1-hand", choices=["R", "L", "UNKNOWN"], default="UNKNOWN")
+    p_comp.add_argument("--p2-name", type=str, default="Player_2")
+    p_comp.add_argument("--p2-hand", choices=["R", "L", "UNKNOWN"], default="UNKNOWN")
+    p_comp.add_argument("--yolo-weights", type=Path, default=Path("weights/yolov8m-pose.pt"))
+    p_comp.add_argument("--tracknet-weights", type=Path, default=Path("weights/tracknetv3/ckpts/TrackNet_best.pt"))
+    p_comp.add_argument("--tracknet-repo", type=Path, default=Path("third_party/TrackNetV3"))
+    p_comp.add_argument("--tracknet-step", type=int, default=4)
+    p_comp.add_argument("--skip-debug-video", action="store_true")
 
     args = parser.parse_args(argv)
 
@@ -41,6 +74,62 @@ def main(argv: list[str] | None = None) -> int:
         data = json.loads(args.path.read_text(encoding="utf-8"))
         doc = SegmentsManifest.model_validate(data)
         print(f"OK: valid SegmentsManifest v{doc.schema_version} ({len(doc.segments)} segments)")
+        return 0
+    if args.command == "compile":
+        out_dir: Path = args.out_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        corners = _parse_corners(args.corners)
+        if args.corners_type == "doubles":
+            cal = CourtCalibration.from_doubles_corners(*corners, version=f"{args.match_id}_singles_from_doubles_v1")
+        else:
+            cal = CourtCalibration.from_singles_corners(*corners, version=f"{args.match_id}_singles_v1")
+
+        # Stage 0 (reuse cached segments.json if present)
+        seg_path = out_dir / "segments.json"
+        if seg_path.exists():
+            manifest = SegmentsManifest.model_validate_json(seg_path.read_text(encoding="utf-8"))
+            print(f"[CLI] Loaded existing Stage 0 manifest: {seg_path}", flush=True)
+        else:
+            manifest, s0_stats = run_stage0_gate(args.video, match_id=args.match_id, config=Stage0Config())
+            seg_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+            print(f"[CLI] Stage 0 complete: {json.dumps(s0_stats)}", flush=True)
+
+        # Stage 1 (resumable cache)
+        s1_cfg = Stage1Config(
+            yolo_weights=args.yolo_weights,
+            tracknet_weights=args.tracknet_weights,
+            tracknet_repo=args.tracknet_repo,
+            tracknet_sliding_step=args.tracknet_step,
+        )
+        s1_cache = out_dir / "stage1_cache"
+        run_stage1_perception(args.video, manifest, cal, s1_cfg, cache_dir=s1_cache)
+
+        # Stage 2
+        players = {
+            "P1": PlayerInfo(name=args.p1_name, handedness=args.p1_hand),
+            "P2": PlayerInfo(name=args.p2_name, handedness=args.p2_hand),
+        }
+        ir_doc, s2_stats = compile_match_tactical_ir(
+            match_id=args.match_id,
+            stage1_cache_dir=s1_cache,
+            players=players,
+            hit_config=HitDetectorConfig(),
+        )
+        ir_path = out_dir / "match_tactical_ir.json"
+        ir_path.write_text(ir_doc.model_dump_json(indent=2), encoding="utf-8")
+        TacticalIRDocument.model_validate_json(ir_path.read_text(encoding="utf-8"))
+        print(f"[CLI] Stage 2 complete: {json.dumps(s2_stats)}", flush=True)
+
+        if not args.skip_debug_video:
+            viz_res = render_match_debug_highlights(
+                video_path=args.video,
+                stage1_cache_dir=s1_cache,
+                ir_doc=ir_doc,
+                calibration=cal,
+                out_mp4=out_dir / "annotated_debug.mp4",
+                keyframe_grid_path=out_dir / "annotated_debug_keyframes.png",
+            )
+            print(f"[CLI] Debug video rendered: {json.dumps(viz_res)}", flush=True)
         return 0
     return 1
 

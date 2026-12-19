@@ -158,6 +158,43 @@ class CourtCalibration:
         pts = [self.court_to_img(x, y) for x, y in corners_m]
         return np.array(pts, dtype=np.float32)
 
+    def line_alignment_score(self, frame_bgr: np.ndarray, corridor_px: int = 3) -> float:
+        """Measure how accurately projected static BWF court lines sit on painted white lines.
+
+        Used by Stage 1 before reusing H on each kept shot segment to detect mid-match
+        zoom/pan drift (v3.1 Stage 1 drift check).
+        Returns a score in [0, 1]; values >= 0.55 indicate well-aligned static court lines.
+        """
+        h, w = frame_bgr.shape[:2]
+        hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+        # White court lines on green mat: high brightness V and low saturation S
+        white_mask = ((hsv[:, :, 2] >= 145) & (hsv[:, :, 1] <= 95)).astype(np.uint8)
+        if corridor_px > 0:
+            k = 2 * corridor_px + 1
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+            white_mask = cv2.dilate(white_mask, kernel)
+
+        # Sample points along static painted lines (sidelines, baselines, short service lines)
+        segments_m = [
+            ((0.0, 0.0), (0.0, COURT_LENGTH_M), 40),
+            ((SINGLES_WIDTH_M, 0.0), (SINGLES_WIDTH_M, COURT_LENGTH_M), 40),
+            ((0.0, 0.0), (SINGLES_WIDTH_M, 0.0), 25),
+            ((0.0, COURT_LENGTH_M), (SINGLES_WIDTH_M, COURT_LENGTH_M), 25),
+            ((0.0, NET_Y_M - SHORT_SERVICE_OFFSET_M), (SINGLES_WIDTH_M, NET_Y_M - SHORT_SERVICE_OFFSET_M), 20),
+            ((0.0, NET_Y_M + SHORT_SERVICE_OFFSET_M), (SINGLES_WIDTH_M, NET_Y_M + SHORT_SERVICE_OFFSET_M), 20),
+        ]
+        hits = 0
+        total = 0
+        for (x1, y1), (x2, y2), n_pts in segments_m:
+            for t in np.linspace(0.05, 0.95, n_pts):
+                px, py = self.court_to_img(x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+                ix, iy = int(round(px)), int(round(py))
+                if 0 <= ix < w and 0 <= iy < h:
+                    total += 1
+                    if white_mask[iy, ix] > 0:
+                        hits += 1
+        return round(hits / max(1, total), 4)
+
 
 def classify_interception_zone(
     anchor_m: tuple[float, float] | Literal["UNKNOWN"],

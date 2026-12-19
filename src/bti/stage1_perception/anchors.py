@@ -18,13 +18,19 @@ import numpy as np
 
 from bti.stage1_perception.court import CourtCalibration, NET_Y_M
 
-# COCO keypoint indices
+# COCO keypoint indices (body/limb keypoints 5..16 exclude face 0..4 to avoid
+# directional confidence bias when player_bottom faces away from camera)
+LEFT_SHOULDER = 5
+RIGHT_SHOULDER = 6
+LEFT_WRIST = 9
+RIGHT_WRIST = 10
 LEFT_HIP = 11
 RIGHT_HIP = 12
 LEFT_KNEE = 13
 RIGHT_KNEE = 14
 LEFT_ANKLE = 15
 RIGHT_ANKLE = 16
+BODY_KEYPOINT_SLICE = slice(5, 17)
 
 
 @dataclass
@@ -138,7 +144,8 @@ def select_singles_players(
         cx_m, cy_m = anchor_m
         dist_from_centerline = abs(cx_m - 2.59)
         bbox_area = max(1.0, (x2 - x1) * (y2 - y1))
-        pose_mean = float(np.mean(kpts[:, 2])) if len(kpts) > 0 else 0.0
+        # Use body/limb keypoints (5..16) so rear-facing bottom player isn't penalized by face keypoints
+        pose_mean = float(np.mean(kpts[BODY_KEYPOINT_SLICE, 2])) if len(kpts) >= 17 else 0.0
         score = pose_mean * np.sqrt(bbox_area) - 18.0 * dist_from_centerline
 
         side: Literal["player_top", "player_bottom"] = "player_top" if cy_m < NET_Y_M else "player_bottom"
@@ -228,3 +235,90 @@ def smooth_court_anchors(
             )
         )
     return out
+
+
+def extract_torso_color_descriptor(frame_bgr: np.ndarray, obs: PlayerObservation) -> np.ndarray | None:
+    """Extract a court-masked HSV histogram of a player's jersey/torso for side-switch Re-ID."""
+    h, w = frame_bgr.shape[:2]
+    kpts = obs.keypoints_xyc
+    x1, y1, x2, y2 = obs.bbox_xyxy
+
+    # Prefer shoulder-to-hip crop when visible, fallback to upper-middle bbox
+    torso_pts = [kpts[i] for i in (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP) if kpts[i, 2] > 0.35]
+    if len(torso_pts) >= 3:
+        xs = [float(p[0]) for p in torso_pts]
+        ys = [float(p[1]) for p in torso_pts]
+        rx1, rx2 = max(0, int(min(xs)) - 2), min(w, int(max(xs)) + 2)
+        ry1, ry2 = max(0, int(min(ys)) - 2), min(h, int(max(ys)) + 2)
+    else:
+        bh = y2 - y1
+        bw = x2 - x1
+        rx1, rx2 = max(0, int(x1 + 0.25 * bw)), min(w, int(x2 - 0.25 * bw))
+        ry1, ry2 = max(0, int(y1 + 0.20 * bh)), min(h, int(y1 + 0.55 * bh))
+
+    if rx2 - rx1 < 4 or ry2 - ry1 < 4:
+        return None
+
+    crop = frame_bgr[ry1:ry2, rx1:rx2]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    # Exclude green court background pixels
+    not_court = ~((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 55) & (hsv[:, :, 2] >= 45))
+    mask = (not_court.astype(np.uint8) * 255)
+    if int(not_court.sum()) < 16:
+        return None
+
+    # Combine H-S (chroma) and V (brightness: crucial for white vs dark-blue jerseys!)
+    hist_hs = cv2.calcHist([hsv], [0, 1], mask, [12, 6], [0, 180, 0, 256]).flatten()
+    hist_v = cv2.calcHist([hsv], [2], mask, [16], [0, 256]).flatten()
+    hist_hs = hist_hs / max(1e-6, float(hist_hs.sum()))
+    hist_v = hist_v / max(1e-6, float(hist_v.sum()))
+    desc = np.concatenate([0.55 * hist_hs, 0.45 * hist_v]).astype(np.float32)
+    return desc / max(1e-6, float(np.linalg.norm(desc)))
+
+
+class JerseyIdentityResolver:
+    """Resolves persistent P1 / P2 player IDs across sets and side switches via torso color."""
+
+    def __init__(
+        self,
+        p1_ref: np.ndarray,
+        p2_ref: np.ndarray,
+        min_margin: float = 0.06,
+    ) -> None:
+        self.p1_ref = p1_ref / max(1e-6, float(np.linalg.norm(p1_ref)))
+        self.p2_ref = p2_ref / max(1e-6, float(np.linalg.norm(p2_ref)))
+        self.min_margin = min_margin
+
+    def resolve_segment(
+        self,
+        frames_bgr: list[np.ndarray],
+        top_obs: list[PlayerObservation | None],
+        bot_obs: list[PlayerObservation | None],
+        sample_stride: int = 10,
+    ) -> tuple[str, str, float, bool]:
+        """Determine (top_player_id, bottom_player_id, margin, is_ambiguous) for one segment."""
+        normal_scores: list[float] = []  # top=P1, bot=P2
+        swapped_scores: list[float] = []  # top=P2, bot=P1
+
+        for i in range(0, len(frames_bgr), max(1, sample_stride)):
+            t_o, b_o = top_obs[i], bot_obs[i]
+            if t_o is None or b_o is None:
+                continue
+            dt = extract_torso_color_descriptor(frames_bgr[i], t_o)
+            db = extract_torso_color_descriptor(frames_bgr[i], b_o)
+            if dt is None or db is None:
+                continue
+            s_norm = float(np.dot(dt, self.p1_ref) + np.dot(db, self.p2_ref))
+            s_swap = float(np.dot(dt, self.p2_ref) + np.dot(db, self.p1_ref))
+            normal_scores.append(s_norm)
+            swapped_scores.append(s_swap)
+
+        if not normal_scores:
+            return "UNKNOWN", "UNKNOWN", 0.0, True
+
+        margin = float(np.median(normal_scores) - np.median(swapped_scores))
+        if abs(margin) < self.min_margin:
+            return "UNKNOWN", "UNKNOWN", round(margin, 4), True
+        if margin > 0:
+            return "P1", "P2", round(margin, 4), False
+        return "P2", "P1", round(margin, 4), False

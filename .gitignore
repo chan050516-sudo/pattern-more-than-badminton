@@ -221,3 +221,20 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project data, media, model weights, and outputs
+data/
+weights/
+outputs/
+third_party/
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.h5
+

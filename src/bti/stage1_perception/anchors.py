@@ -51,7 +51,8 @@ def estimate_ground_anchor(
     keypoints_xyc: np.ndarray,
     calibration: CourtCalibration,
     ankle_conf_thresh: float = 0.45,
-    bbox_bottom_jump_ratio: float = 0.14,
+    bbox_bottom_jump_ratio: float = 0.20,
+    ankle_asym_ratio: float = 0.26,
 ) -> tuple[tuple[float, float] | None, tuple[float, float] | Literal["UNKNOWN"], bool, list[str], str]:
     """Estimate ground-contact anchor (px and meters) plus explicit uncertainty signals.
 
@@ -90,8 +91,9 @@ def estimate_ground_anchor(
         # Blend lower-ankle y and bbox bottom for stability on court plane
         anchor_px = (0.65 * ankle_x + 0.35 * bbox_bot_center[0], 0.70 * ankle_y_low + 0.30 * float(y2))
         method = "both_ankles_bbox_blend"
-        # Large vertical spread between ankles indicates lunge / split / jump takeoff
-        if abs(float(la[1]) - float(ra[1])) / bbox_h > 0.16:
+        # Extreme vertical spread between ankles indicates aerial scissor-kick / jump takeoff
+        # (grounded near-court lunges routinely reach ~0.16-0.23*bh under monocular perspective)
+        if abs(float(la[1]) - float(ra[1])) / bbox_h > ankle_asym_ratio:
             uncertain = True
             reasons.append("ASYMMETRIC_ANKLE_HEIGHT")
         _ = ankle_y_mid

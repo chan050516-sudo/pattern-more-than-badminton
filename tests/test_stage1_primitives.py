@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from bti.stage1_perception.anchors import LEFT_ANKLE, RIGHT_ANKLE, estimate_ground_anchor
 from bti.stage1_perception.court import (
     CourtCalibration,
     SINGLES_WIDTH_M,
@@ -105,4 +106,34 @@ def test_three_state_optional_two_frame_glitch_filter() -> None:
     traj_on = build_three_state_trajectory(raw, conf_threshold=0.5, max_interp_gap=0, reject_two_frame_glitches=True)
     assert traj_on[2].state == "UNKNOWN" and traj_on[3].state == "UNKNOWN"
     assert traj_on[1].state == "OBSERVED" and traj_on[4].state == "OBSERVED"
+
+
+def test_ground_anchor_allows_normal_lunge_and_flags_true_elevation_or_occlusion() -> None:
+    cal = CourtCalibration.from_doubles_corners(
+        top_left=(400.0, 300.0),
+        top_right=(880.0, 300.0),
+        bottom_left=(250.0, 680.0),
+        bottom_right=(1030.0, 680.0),
+    )
+    # Normal standing / grounded near-court lunge (elev=0.12*bh, asym=0.20*bh) -> NOT uncertain
+    bbox = (600.0, 420.0, 680.0, 600.0)  # bh = 180
+    kpts_lunge = np.zeros((17, 3), dtype=np.float32)
+    kpts_lunge[LEFT_ANKLE] = [625.0, 578.0, 0.90]   # y2 - ay_low = 22 -> 0.122*bh <= 0.20
+    kpts_lunge[RIGHT_ANKLE] = [655.0, 542.0, 0.90]  # |la - ra| = 36 -> 0.20*bh <= 0.26
+    _, anc_m, unc, reasons, _ = estimate_ground_anchor(bbox, kpts_lunge, cal)
+    assert anc_m != "UNKNOWN"
+    assert unc is False and reasons == []
+
+    # True airborne / elevated ankles (elev=0.25*bh > 0.20) -> flagged uncertain
+    kpts_air = np.zeros((17, 3), dtype=np.float32)
+    kpts_air[LEFT_ANKLE] = [630.0, 555.0, 0.90]
+    kpts_air[RIGHT_ANKLE] = [650.0, 550.0, 0.90]
+    _, _, unc_air, reasons_air, _ = estimate_ground_anchor(bbox, kpts_air, cal)
+    assert unc_air is True and "ANKLES_ELEVATED_IN_BBOX" in reasons_air
+
+    # Severe lower-body occlusion (both ankles invisible) -> flagged uncertain
+    kpts_occ = np.zeros((17, 3), dtype=np.float32)
+    _, _, unc_occ, reasons_occ, _ = estimate_ground_anchor(bbox, kpts_occ, cal)
+    assert unc_occ is True and "LOWER_BODY_OCCLUDED_BBOX_FALLBACK" in reasons_occ
+
 

@@ -1,5 +1,7 @@
-# 项目书（v3.1 冻结执行版）：BWF 单打单目转播视频战术编译系统
+# 项目书（v3.1.1 增量修订版）：BWF 单打单目转播视频战术编译系统
 **Badminton Tactical Intelligence: From Monocular Broadcast Video to Auditable Stroke-Level Analytics**
+
+> **v3.1.1 契约增量补丁（完全向后兼容 v3.1）**：在保持五阶段架构与 Tier 1/2/3 范围冻结不变的前提下，为 `match_tactical_ir.json` 补齐 4 组高价值低成本字段——① 选手持久身份、换边与惯用手（`players` / `hitter_player_id`）；② 轻量回合语境（`rally_context`，比分/胜负仅留空位，不引入 OCR 硬依赖）；③ 免费 2D 几何观测与窗口平滑动力学量（`contact_height_rel`、`shuttle_2d_launch_angle_deg`、`shuttle_exited_top_frame` 及 `analytics` 下的 `shot_direction`、速度矢量）；④ `inferred` 完整概率分布（`action_probs`、`prediction_entropy`、`top1_top2_margin`），以支撑 Phase 2 Risk-Coverage 调优与 Phase 3 跨局选手统计。
 
 ---
 
@@ -86,15 +88,19 @@
    }
    ```
 
-2. **三层解耦战术中间表示（`match_tactical_ir.json`）**
-   遵循**“事实不可被推断覆盖，推断不可冒充战术结论”**原则。管线版本与校准参数统一记录在文件顶层 `pipeline_metadata`（避免单拍字段冗余膨胀），单拍事件强制隔离 `observed` / `inferred` / `analytics` / `audit`，所有可能失效的推断属性显式支持 `UNKNOWN`：
+2. **三层解耦战术中间表示（`match_tactical_ir.json`，v3.1.1 向后兼容 v3.1）**
+   遵循**“事实不可被推断覆盖，推断不可冒充战术结论”**原则。管线版本、校准参数与选手持久元信息（含惯用手）统一记录在顶层 `pipeline_metadata`；单拍事件强制隔离 `rally_context`（可选回合语境）/ `observed`（原始可观测事实）/ `inferred`（模型推断与完整概率分布）/ `analytics`（确定性空间与窗口平滑动力学衍生量）/ `audit`（规则冲突与复核标记），所有可能失效的观测或推断属性显式支持 `UNKNOWN` 或 `None`：
    ```json
    {
      "pipeline_metadata": {
-       "schema_version": "3.1",
+       "schema_version": "3.1.1",
        "match_id": "bwf_2023_example_ms",
        "time_base": "1/90000",
        "court_dimensions_m": [5.18, 13.40],
+       "players": {
+         "P1": {"name": "Player One", "handedness": "R"},
+         "P2": {"name": "Player Two", "handedness": "L"}
+       },
        "models": {
          "pose": "yolov8m-pose",
          "shuttle": "tracknetv3_calibrated_v1",
@@ -107,6 +113,13 @@
          "rally_id": 12,
          "rally_status": "COMPLETE",
          "stroke_index": 5,
+         "rally_context": {
+           "game_number": 1,
+           "is_rally_ending_stroke": false,
+           "score_before": null,
+           "score_after": null,
+           "rally_winner": null
+         },
          "timing": {
            "hit_frame": 1482,
            "pts": 4449000,
@@ -115,6 +128,7 @@
          },
          "observed": {
            "hitter_candidate": "player_bottom",
+           "hitter_player_id": "P1",
            "hitter_court_anchor_m": [1.45, 11.20],
            "opponent_court_anchor_m": [3.05, 3.80],
            "anchor_uncertainty_flag": false,
@@ -122,12 +136,27 @@
            "shuttle_observed_ratio_window": 0.84,
            "pose_confidence_mean": 0.91,
            "observed_2d_motion_px_per_frame": 18.4,
+           "contact_height_rel": "above_shoulder",
+           "shuttle_2d_launch_angle_deg": -28.5,
+           "shuttle_exited_top_frame": false,
            "estimated_interception_zone": "front_right"
          },
          "inferred": {
            "canonical_action": "drop",
            "raw_18_class_top1": "drop",
            "action_confidence": 0.87,
+           "action_probs": {
+             "serve": 0.0,
+             "clear": 0.02,
+             "smash": 0.08,
+             "drop": 0.87,
+             "drive_push": 0.01,
+             "lift": 0.01,
+             "net": 0.01,
+             "rush": 0.0
+           },
+           "prediction_entropy": 0.51,
+           "top1_top2_margin": 0.79,
            "inference_status": "ACCEPTED",
            "modality_route": "dual_stream",
            "execution": {
@@ -138,7 +167,11 @@
          "analytics": {
            "opponent_displacement_m": 4.12,
            "distance_to_geometric_center_m": 1.35,
-           "stroke_to_stroke_interval_sec": 0.82
+           "stroke_to_stroke_interval_sec": 0.82,
+           "shot_direction": "cross_court",
+           "hitter_speed_at_hit_mps": 0.65,
+           "opponent_vel_pre_hit_mps": [0.40, -0.25],
+           "opponent_vel_post_hit_mps": [1.85, 1.10]
          },
          "audit": {
            "rule_conflict_flags": [],

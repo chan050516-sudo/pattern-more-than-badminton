@@ -177,4 +177,72 @@ def test_ontology_mapping() -> None:
     assert map_shuttleset_to_canonical("Wrist Smash") == "smash"
     assert map_shuttleset_to_canonical("Defensive Return Lob") == "lift"
     assert map_shuttleset_to_canonical("Short Service") == "serve"
+    assert map_shuttleset_to_canonical("過度切球") == "drop"
     assert map_shuttleset_to_canonical("not_a_real_shot") == "UNKNOWN"
+
+
+def test_v311_enriched_payload_validates() -> None:
+    payload = _example_ir_payload()
+    payload["pipeline_metadata"]["schema_version"] = "3.1.1"
+    payload["pipeline_metadata"]["players"] = {
+        "P1": {"name": "Viktor Axelsen", "handedness": "R"},
+        "P2": {"name": "Ng Ka Long Angus", "handedness": "R"},
+    }
+    ev = payload["events"][0]
+    ev["rally_context"] = {
+        "game_number": 1,
+        "is_rally_ending_stroke": False,
+        "score_before": None,
+        "score_after": None,
+        "rally_winner": None,
+    }
+    ev["observed"]["hitter_player_id"] = "P1"
+    ev["observed"]["contact_height_rel"] = "above_shoulder"
+    ev["observed"]["shuttle_2d_launch_angle_deg"] = -28.5
+    ev["observed"]["shuttle_exited_top_frame"] = False
+    ev["inferred"]["action_probs"] = {
+        "serve": 0.0,
+        "clear": 0.02,
+        "smash": 0.08,
+        "drop": 0.87,
+        "drive_push": 0.01,
+        "lift": 0.01,
+        "net": 0.01,
+        "rush": 0.0,
+    }
+    ev["inferred"]["prediction_entropy"] = 0.51
+    ev["inferred"]["top1_top2_margin"] = 0.79
+    ev["analytics"]["shot_direction"] = "cross_court"
+    ev["analytics"]["hitter_speed_at_hit_mps"] = 0.65
+    ev["analytics"]["opponent_vel_pre_hit_mps"] = [0.40, -0.25]
+    ev["analytics"]["opponent_vel_post_hit_mps"] = [1.85, 1.10]
+
+    doc = TacticalIRDocument.model_validate(payload)
+    assert doc.pipeline_metadata.schema_version == "3.1.1"
+    assert doc.pipeline_metadata.players["P1"].handedness == "R"
+    assert doc.events[0].observed.hitter_player_id == "P1"
+    assert doc.events[0].analytics.shot_direction == "cross_court"
+    assert doc.events[0].inferred.top1_top2_margin == 0.79
+
+
+def test_v311_rejects_invalid_launch_angle_and_bad_probs() -> None:
+    payload = _example_ir_payload()
+    payload["events"][0]["observed"]["shuttle_2d_launch_angle_deg"] = 120.0
+    with pytest.raises(ValidationError):
+        TacticalIRDocument.model_validate(payload)
+
+    payload2 = _example_ir_payload()
+    payload2["events"][0]["inferred"]["action_probs"] = {"drop": 0.5, "smash": 0.1}
+    with pytest.raises(ValidationError):
+        TacticalIRDocument.model_validate(payload2)
+
+    payload3 = _example_ir_payload()
+    payload3["events"][0]["analytics"]["hitter_speed_at_hit_mps"] = -0.5
+    with pytest.raises(ValidationError):
+        TacticalIRDocument.model_validate(payload3)
+
+    payload4 = _example_ir_payload()
+    payload4["events"][0]["rally_context"] = {"game_number": 1, "score_before": (-1, 0)}
+    with pytest.raises(ValidationError):
+        TacticalIRDocument.model_validate(payload4)
+

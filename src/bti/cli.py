@@ -12,6 +12,7 @@ from bti.stage0_shot_gate import Stage0Config, run_stage0_gate
 from bti.stage1_perception.court import CourtCalibration
 from bti.stage1_perception.pipeline import Stage1Config, run_stage1_perception
 from bti.stage2_events import HitDetectorConfig, compile_match_tactical_ir
+from bti.stage3_classifier.inference import classify_tactical_ir_with_stage3
 from bti.viz import render_match_debug_highlights
 
 
@@ -56,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("--yolo-weights", type=Path, default=Path("weights/yolov8m-pose.pt"))
     p_comp.add_argument("--tracknet-weights", type=Path, default=Path("weights/tracknetv3/ckpts/TrackNet_best.pt"))
     p_comp.add_argument("--tracknet-repo", type=Path, default=Path("third_party/TrackNetV3"))
-    p_comp.add_argument("--tracknet-step", type=int, default=4)
+    p_comp.add_argument("--tracknet-step", type=int, default=8)
+    p_comp.add_argument("--stage3-weights-dir", type=Path, default=None, help="Optional weights/stage3 dir to run Stage 3 + Reliability Routing")
     p_comp.add_argument("--skip-debug-video", action="store_true")
 
     args = parser.parse_args(argv)
@@ -115,6 +117,13 @@ def main(argv: list[str] | None = None) -> int:
             players=players,
             hit_config=HitDetectorConfig(),
         )
+        if args.stage3_weights_dir is not None and (args.stage3_weights_dir / "dual_stream_best.pt").exists():
+            ir_doc, s3_stats = classify_tactical_ir_with_stage3(
+                ir_doc=ir_doc,
+                stage1_cache_dir=s1_cache,
+                stage3_weights_dir=args.stage3_weights_dir,
+            )
+            print(f"[CLI] Stage 3 complete: {json.dumps(s3_stats)}", flush=True)
         ir_path = out_dir / "match_tactical_ir.json"
         ir_path.write_text(ir_doc.model_dump_json(indent=2), encoding="utf-8")
         TacticalIRDocument.model_validate_json(ir_path.read_text(encoding="utf-8"))

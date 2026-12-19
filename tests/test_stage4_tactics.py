@@ -24,6 +24,7 @@ from bti.stage4_tactics import (
     export_tactical_report,
     extract_tactical_patterns,
 )
+from bti.viz import update_bundles_index
 
 
 def _mk_ev(
@@ -208,3 +209,17 @@ def test_export_tactical_report_creates_csv_json_and_pngs(tmp_path: Path) -> Non
         "spatial_metrics_by_action.png",
     }
     assert expected.issubset(set(res["files"]))
+
+
+def test_update_bundles_index_idempotent_multi_match(tmp_path: Path) -> None:
+    idx_p = tmp_path / "bundles/index.json"
+    m1 = {"match_id": "m28", "video_filename": "m28.mp4", "total_rallies": 67, "total_events": 728, "tracks_total_mb": 8.0, "players": {}}
+    m2 = {"match_id": "m25", "video_filename": "m25.mp4", "total_rallies": 73, "total_events": 462, "tracks_total_mb": 5.8, "players": {}}
+    update_bundles_index(idx_p, "match28", "MATCH #28", "../m28", m1)
+    out = update_bundles_index(idx_p, "match25", "MATCH #25", "../m25", m2)
+    assert [m["id"] for m in out["matches"]] == ["match28", "match25"]
+    # Re-updating match28 replaces in place without duplicating
+    out2 = update_bundles_index(idx_p, "match28", "MATCH #28 UPDATED", "../m28", m1)
+    assert len(out2["matches"]) == 2
+    assert any(m["label"] == "MATCH #28 UPDATED" for m in out2["matches"])
+

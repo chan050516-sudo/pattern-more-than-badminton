@@ -77,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     p_exp.add_argument("--out-dir", type=Path, required=True)
     p_exp.add_argument("--segments", type=Path, default=None)
     p_exp.add_argument("--video-filename", type=str, default=None)
+    p_exp.add_argument("--bundles-index", type=Path, default=None, help="Optional bundles/index.json to register this match")
+    p_exp.add_argument("--bundle-id", type=str, default=None)
+    p_exp.add_argument("--bundle-label", type=str, default=None)
 
     args = parser.parse_args(argv)
 
@@ -201,6 +204,9 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=args.out_dir,
             segments_manifest=seg_m,
             video_filename=args.video_filename,
+            bundles_index_path=args.bundles_index,
+            bundle_id=args.bundle_id,
+            bundle_label=args.bundle_label,
         )
         print(json.dumps(res, indent=2), flush=True)
         return 0

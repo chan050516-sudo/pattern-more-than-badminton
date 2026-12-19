@@ -4,10 +4,25 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 const REPO_ROOT = path.resolve(__dirname, "..");
-const DEFAULT_BUNDLE = path.join(REPO_ROOT, "outputs", "phase3_match28", "viewer_bundle");
+const BUNDLES_DIR = path.join(REPO_ROOT, "outputs", "viewer_bundles");
+const BUNDLES_INDEX = path.join(BUNDLES_DIR, "index.json");
 const DEFAULT_VIDEO_DIR = path.join(REPO_ROOT, "data", "raw");
 
-/** Lightweight dev middleware to stream local MP4 (with HTTP Range support) & viewer_bundle JSON shards without copying giant videos. */
+function resolveMatchBundleDir(matchKey) {
+  if (!fs.existsSync(BUNDLES_INDEX)) return null;
+  try {
+    const idx = JSON.parse(fs.readFileSync(BUNDLES_INDEX, "utf-8"));
+    const entry = (idx.matches || []).find((m) => m.id === matchKey);
+    if (!entry) return null;
+    const resolved = path.resolve(BUNDLES_DIR, entry.bundle_path);
+    if (!resolved.startsWith(REPO_ROOT)) return null;
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+/** Read-only local dev middleware serving multi-match bundles/index.json, per-match shards, and HTTP-Range local MP4s. */
 function localBtiDataPlugin() {
   return {
     name: "bti-local-data",
@@ -15,10 +30,39 @@ function localBtiDataPlugin() {
       server.middlewares.use((req, res, next) => {
         if (!req.url) return next();
         const urlPath = decodeURIComponent(req.url.split("?")[0]);
-        if (urlPath.startsWith("/bundle/")) {
-          const rel = urlPath.slice("/bundle/".length);
-          const full = path.resolve(DEFAULT_BUNDLE, rel);
-          if (!full.startsWith(DEFAULT_BUNDLE) || !fs.existsSync(full)) {
+
+        // 1. Multi-match index manifest
+        if (urlPath === "/bundles/index.json") {
+          if (!fs.existsSync(BUNDLES_INDEX)) {
+            res.statusCode = 404;
+            res.end("bundles/index.json not found");
+            return;
+          }
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          fs.createReadStream(BUNDLES_INDEX).pipe(res);
+          return;
+        }
+
+        // 2. Per-match bundle files: /bundles/<matchKey>/<relativePath>
+        if (urlPath.startsWith("/bundles/")) {
+          const rest = urlPath.slice("/bundles/".length);
+          const slashIdx = rest.indexOf("/");
+          if (slashIdx <= 0) {
+            res.statusCode = 400;
+            res.end("Invalid bundle path");
+            return;
+          }
+          const matchKey = rest.slice(0, slashIdx);
+          const rel = rest.slice(slashIdx + 1);
+          const baseDir = resolveMatchBundleDir(matchKey);
+          if (!baseDir) {
+            res.statusCode = 404;
+            res.end("Match bundle not registered");
+            return;
+          }
+          const full = path.resolve(baseDir, rel);
+          if (!full.startsWith(baseDir) || !fs.existsSync(full)) {
             res.statusCode = 404;
             res.end("Bundle file not found");
             return;
@@ -27,6 +71,8 @@ function localBtiDataPlugin() {
           fs.createReadStream(full).pipe(res);
           return;
         }
+
+        // 3. Local MP4 video streaming with HEAD check + HTTP 206 Range support
         if (urlPath.startsWith("/video/")) {
           const rel = urlPath.slice("/video/".length);
           const full = path.resolve(DEFAULT_VIDEO_DIR, rel);
@@ -36,6 +82,15 @@ function localBtiDataPlugin() {
             return;
           }
           const stat = fs.statSync(full);
+          if (req.method === "HEAD") {
+            res.writeHead(200, {
+              "Content-Length": stat.size,
+              "Content-Type": "video/mp4",
+              "Accept-Ranges": "bytes",
+            });
+            res.end();
+            return;
+          }
           const range = req.headers.range;
           if (range) {
             const m = range.match(/bytes=(\d+)-(\d*)/);
@@ -58,6 +113,7 @@ function localBtiDataPlugin() {
           }
           return;
         }
+
         next();
       });
     },

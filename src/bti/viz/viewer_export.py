@@ -70,6 +70,40 @@ def _court_overlay_lines_px(cal: CourtCalibration) -> list[list[list[int]]]:
     return out
 
 
+def update_bundles_index(
+    index_path: str | Path,
+    bundle_id: str,
+    label: str,
+    bundle_rel_path: str,
+    manifest: dict[str, Any],
+) -> dict[str, Any]:
+    """Create or update a multi-match `bundles/index.json` catalog for the Viewer Match Selector."""
+    ipath = Path(index_path)
+    ipath.parent.mkdir(parents=True, exist_ok=True)
+    if ipath.exists():
+        doc = json.loads(ipath.read_text(encoding="utf-8"))
+        matches = [m for m in doc.get("matches", []) if m.get("id") != bundle_id]
+    else:
+        matches = []
+
+    matches.append(
+        {
+            "id": bundle_id,
+            "label": label,
+            "match_id": manifest["match_id"],
+            "bundle_path": bundle_rel_path.replace("\\", "/"),
+            "video_filename": manifest.get("video_filename"),
+            "total_rallies": manifest.get("total_rallies", 0),
+            "total_events": manifest.get("total_events", 0),
+            "tracks_total_mb": manifest.get("tracks_total_mb", 0.0),
+            "players": manifest.get("players", {}),
+        }
+    )
+    out = {"schema_version": "3.1.1", "matches": matches}
+    ipath.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    return out
+
+
 def export_viewer_bundle(
     ir_doc: TacticalIRDocument,
     stage1_cache_dir: str | Path,
@@ -78,6 +112,9 @@ def export_viewer_bundle(
     segments_manifest: SegmentsManifest | None = None,
     patterns_doc: dict[str, Any] | None = None,
     video_filename: str | None = None,
+    bundles_index_path: str | Path | None = None,
+    bundle_id: str | None = None,
+    bundle_label: str | None = None,
 ) -> dict[str, Any]:
     """Export sharded integer-quantized `viz_tracks` + manifests for the React+Canvas Viewer."""
     cdir = Path(stage1_cache_dir)
@@ -236,6 +273,16 @@ def export_viewer_bundle(
         "rallies": rally_index,
     }
     (odir / "viewer_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    if bundles_index_path is not None:
+        ipath = Path(bundles_index_path)
+        bid = bundle_id or ir_doc.pipeline_metadata.match_id
+        blabel = bundle_label or ir_doc.pipeline_metadata.match_id
+        try:
+            rel = str(odir.resolve().relative_to(ipath.parent.resolve()))
+        except ValueError:
+            rel = str(odir.resolve())
+        update_bundles_index(ipath, bid, blabel, rel, manifest)
 
     return {
         "out_dir": str(odir),

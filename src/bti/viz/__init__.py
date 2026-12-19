@@ -1,5 +1,6 @@
-"""Auditable debug video rendering (annotated left view + 2D 5.18m x 13.4m singles radar)."""
+"""Visualization, auditable debug video, and compact viewer bundle exporters."""
 
 from bti.viz.debug_video import render_match_debug_highlights
+from bti.viz.viewer_export import export_viewer_bundle
 
-__all__ = ["render_match_debug_highlights"]
+__all__ = ["export_viewer_bundle", "render_match_debug_highlights"]

@@ -238,3 +238,7 @@ third_party/
 *.ckpt
 *.h5
 
+# Frontend viewer dependencies & build artifacts
+node_modules/
+viewer/dist/
+

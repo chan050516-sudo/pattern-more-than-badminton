@@ -1,0 +1,210 @@
+"""Unit tests for Stage 4 tactical analytics, conditional transition matrices, and deterministic patterns."""
+
+from pathlib import Path
+
+import numpy as np
+
+from bti.schemas.tactical_ir import (
+    AuditRecord,
+    EventTiming,
+    ExecutionAttributes,
+    InferredSemantics,
+    ModelVersions,
+    ObjectiveAnalytics,
+    ObservedFacts,
+    PipelineMetadata,
+    PlayerInfo,
+    RallyContext,
+    StrokeEvent,
+    TacticalIRDocument,
+)
+from bti.stage4_tactics import (
+    TacticalFilterConfig,
+    analyze_tactical_ir,
+    export_tactical_report,
+    extract_tactical_patterns,
+)
+
+
+def _mk_ev(
+    rally_id: int,
+    stroke_idx: int,
+    pid: str,
+    action: str,
+    zone: str,
+    *,
+    status: str = "ACCEPTED",
+    review: bool = False,
+    flags: list[str] | None = None,
+    rally_status: str = "COMPLETE",
+    disp: float = 2.5,
+    interval: float = 0.70,
+    launch_ang: float = -10.0,
+    contact_h: str = "above_shoulder",
+    h_speed: float = 1.2,
+    v_pre: tuple[float, float] = (1.8, 0.0),
+    v_post: tuple[float, float] = (-1.8, 0.2),
+    aroundhead: bool | str = False,
+    route: str = "dual_stream",
+) -> StrokeEvent:
+    hf = rally_id * 1000 + stroke_idx * 20
+    probs = {k: 0.02 for k in ("serve", "clear", "smash", "drop", "drive_push", "lift", "net", "rush")}
+    if action in probs:
+        probs[action] = 0.86
+    return StrokeEvent(
+        rally_id=rally_id,
+        rally_status=rally_status,  # type: ignore[arg-type]
+        stroke_index=stroke_idx,
+        rally_context=RallyContext(game_number=1, is_rally_ending_stroke=False),
+        timing=EventTiming(
+            hit_frame=hf,
+            pts=hf * 512,
+            timestamp_sec=round(hf / 30.0, 3),
+            input_frame_range=(hf - 15, hf + 15),
+        ),
+        observed=ObservedFacts(
+            hitter_candidate="player_bottom" if pid == "P1" else "player_top",
+            hitter_player_id=pid,  # type: ignore[arg-type]
+            hitter_court_anchor_m=(2.5, 10.0 if pid == "P1" else 3.0),
+            opponent_court_anchor_m=(2.5, 3.0 if pid == "P1" else 10.0),
+            anchor_uncertainty_flag=False,
+            shuttle_state_at_hit="OBSERVED" if status == "ACCEPTED" else "UNKNOWN",
+            shuttle_observed_ratio_window=0.85 if status == "ACCEPTED" else 0.10,
+            pose_confidence_mean=0.90,
+            observed_2d_motion_px_per_frame=18.0,
+            contact_height_rel=contact_h,  # type: ignore[arg-type]
+            shuttle_2d_launch_angle_deg=launch_ang,
+            shuttle_exited_top_frame=False,
+            estimated_interception_zone=zone,  # type: ignore[arg-type]
+        ),
+        inferred=InferredSemantics(
+            canonical_action=action if status == "ACCEPTED" else "UNKNOWN",  # type: ignore[arg-type]
+            raw_18_class_top1=action if status == "ACCEPTED" else "UNKNOWN",
+            action_confidence=0.86 if status == "ACCEPTED" else None,
+            action_probs=probs if status == "ACCEPTED" else None,
+            prediction_entropy=0.45 if status == "ACCEPTED" else None,
+            top1_top2_margin=0.84 if status == "ACCEPTED" else None,
+            inference_status=status,  # type: ignore[arg-type]
+            modality_route=route if status == "ACCEPTED" else "abstained",  # type: ignore[arg-type]
+            execution=ExecutionAttributes(is_backhand=False, is_aroundhead=aroundhead),  # type: ignore[arg-type]
+        ),
+        analytics=ObjectiveAnalytics(
+            opponent_displacement_m=disp,
+            distance_to_geometric_center_m=1.4,
+            stroke_to_stroke_interval_sec=interval,
+            shot_direction="cross_court",
+            hitter_speed_at_hit_mps=h_speed,
+            opponent_vel_pre_hit_mps=v_pre,
+            opponent_vel_post_hit_mps=v_post,
+        ),
+        audit=AuditRecord(rule_conflict_flags=flags or [], requires_human_review=review),
+    )
+
+
+def _mk_doc(events: list[StrokeEvent], p2_hand: str = "R") -> TacticalIRDocument:
+    return TacticalIRDocument(
+        pipeline_metadata=PipelineMetadata(
+            schema_version="3.1.1",
+            match_id="synthetic_stage4_test",
+            time_base="1/90000",
+            court_dimensions_m=(5.18, 13.40),
+            players={
+                "P1": PlayerInfo(name="Alpha", handedness="R"),
+                "P2": PlayerInfo(name="Beta", handedness=p2_hand),  # type: ignore[arg-type]
+            },
+            models=ModelVersions(pose="yolov8m", shuttle="tracknetv3", stroke_classifier="dual_bigru"),
+            homography_calibration_version="test_v1",
+        ),
+        events=events,
+    )
+
+
+def test_stage4_filters_conflicts_and_computes_conditional_transitions() -> None:
+    events = [
+        # Rally 1: clean 4-stroke sequence P1 clear -> P2 drop -> P1 lift -> P2 smash
+        _mk_ev(1, 1, "P1", "clear", "back_left"),
+        _mk_ev(1, 2, "P2", "drop", "front_right"),
+        _mk_ev(1, 3, "P1", "lift", "back_left"),
+        _mk_ev(1, 4, "P2", "smash", "mid_center"),
+        # Rally 2: stroke 2 is ABSTAIN -> pairs (1,2) and (2,3) MUST NOT be bridged!
+        _mk_ev(2, 1, "P1", "net", "front_center"),
+        _mk_ev(2, 2, "P2", "UNKNOWN", "back_center", status="ABSTAIN", review=True, flags=["SHUTTLE_UNKNOWN_AT_HIT"]),
+        _mk_ev(2, 3, "P1", "smash", "mid_right"),
+    ]
+    doc = _mk_doc(events)
+    res = analyze_tactical_ir(doc, TacticalFilterConfig())
+
+    assert res["filter_audit"]["total_events"] == 7
+    assert res["filter_audit"]["clean_events"] == 6
+    # Only the 3 adjacent clean pairs in Rally 1 qualify (0 pairs in Rally 2)
+    assert res["n_valid_transition_pairs"] == 3
+
+    # Verify conditional cell P(drop, front_right | clear, back_left) = 1.0 with support = 1
+    cells = [
+        r for r in res["transition_matrix_conditional_9zone"]
+        if r["player_scope"] == "ALL"
+        and r["incoming_action"] == "clear"
+        and r["receiving_zone"] == "back_left"
+    ]
+    assert len(cells) == 1
+    assert cells[0]["return_action"] == "drop"
+    assert cells[0]["interception_zone"] == "front_right"
+    assert cells[0]["condition_support"] == 1
+    assert np.isclose(cells[0]["probability"], 1.0)
+
+
+def test_pattern_circuit_breaker_and_handedness_aware_backhand_pinning() -> None:
+    # Rally 1: clean Smash-and-Follow + Backhand-Side Pinning against LEFT-handed P2 (*_right)
+    clean_rally = [
+        _mk_ev(1, 1, "P1", "smash", "back_right", disp=3.4, launch_ang=-28.0, aroundhead=True),
+        _mk_ev(1, 2, "P2", "lift", "back_center", disp=2.1, launch_ang=52.0),
+        _mk_ev(1, 3, "P1", "rush", "front_right", disp=3.6, launch_ang=-24.0),
+    ]
+    # Rally 2: identical actions EXCEPT stroke 2 is ABSTAIN -> MUST suppress Smash-and-Follow!
+    broken_rally = [
+        _mk_ev(2, 1, "P1", "smash", "back_right", disp=3.4),
+        _mk_ev(2, 2, "P2", "UNKNOWN", "back_center", status="ABSTAIN", review=True, flags=["SHUTTLE_UNKNOWN_AT_HIT"]),
+        _mk_ev(2, 3, "P1", "rush", "front_right", disp=3.6),
+    ]
+    doc = _mk_doc(clean_rally + broken_rally, p2_hand="L")
+    pat_doc = extract_tactical_patterns(doc)
+
+    r1_codes = {p["code"] for p in pat_doc["patterns"] if p["rally_id"] == 1}
+    r2_codes = {p["code"] for p in pat_doc["patterns"] if p["rally_id"] == 2}
+
+    assert "SMASH_AND_FOLLOW" in r1_codes
+    assert "BACKHAND_SIDE_PINNING" in r1_codes  # *_right is backhand for L-handed P2!
+    assert "FRONT_BACK_STRETCH" in r1_codes
+    assert "OPPONENT_MOMENTUM_REVERSAL" in r1_codes
+    assert "AROUNDHEAD_ATTACK" in r1_codes
+
+    # Circuit breaker MUST suppress multi-stroke chain in Rally 2 and emit PATTERN_SUPPRESSED
+    assert "PATTERN_SUPPRESSED" in r2_codes
+    assert "SMASH_AND_FOLLOW" not in r2_codes
+    assert "BACKHAND_SIDE_PINNING" not in r2_codes
+
+
+def test_export_tactical_report_creates_csv_json_and_pngs(tmp_path: Path) -> None:
+    events = [
+        _mk_ev(1, 1, "P1", "serve", "front_center", disp=1.2),
+        _mk_ev(1, 2, "P2", "lift", "back_left", disp=3.8),
+        _mk_ev(1, 3, "P1", "smash", "mid_right", disp=2.9),
+        _mk_ev(1, 4, "P2", "net", "front_left", disp=3.2),
+    ]
+    doc = _mk_doc(events)
+    res = export_tactical_report(doc, tmp_path / "tactics_out")
+    expected = {
+        "action_distribution.csv",
+        "transition_matrix_action.csv",
+        "transition_matrix_conditional_depth.csv",
+        "transition_matrix_conditional_9zone.csv",
+        "spatial_metrics_by_player.csv",
+        "spatial_metrics_by_action.csv",
+        "rally_load_summary.csv",
+        "tactical_summary.json",
+        "tactical_patterns.json",
+        "action_distribution_by_player.png",
+        "transition_matrix_heatmap.png",
+        "spatial_metrics_by_action.png",
+    }
+    assert expected.issubset(set(res["files"]))

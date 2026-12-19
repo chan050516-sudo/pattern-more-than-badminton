@@ -1,0 +1,105 @@
+{
+  "total_events": 728,
+  "anchor_uncertain_events": 328,
+  "abstained_events": 44,
+  "incomplete_rally_events": 32,
+  "human_review_events": 151,
+  "conflict_flag_counts": {
+    "CONSECUTIVE_SAME_HITTER": 104,
+    "SHUTTLE_UNKNOWN_AT_HIT": 63,
+    "CAMERA_CUT_MID_RALLY": 2
+  },
+  "cases": [
+    {
+      "slug": "case1_shuttle_dropout_abstain",
+      "title": "Case 1: High-Speed Shuttle Dropout -> ABSTAIN & Pattern Suppressed",
+      "image": "C:\\Users\\chan0\\Personal Project\\Pattern-More-Than-Badminton\\pattern-more-than-badminton\\docs\\assets\\failure_cases\\case1_shuttle_dropout_abstain.png",
+      "rally_id": 42,
+      "rally_status": "COMPLETE",
+      "stroke_index": 5,
+      "hit_frame": 59115,
+      "timestamp_sec": 1970.5,
+      "hitter_player_id": "P2",
+      "shuttle_state_at_hit": "UNKNOWN",
+      "shuttle_observed_ratio_window": 0.9355,
+      "anchor_uncertainty_flag": true,
+      "inference_status": "ABSTAIN",
+      "modality_route": "abstained",
+      "canonical_action": "UNKNOWN",
+      "action_confidence": 0.3362,
+      "rule_conflict_flags": [
+        "CONSECUTIVE_SAME_HITTER",
+        "SHUTTLE_UNKNOWN_AT_HIT"
+      ],
+      "requires_human_review": true,
+      "pattern_suppressed": "Stroke 5 gated out (INFERENCE_ABSTAIN, CONSECUTIVE_SAME_HITTER, SHUTTLE_UNKNOWN_AT_HIT); multi-stroke tactical chain paused to prevent hallucination."
+    },
+    {
+      "slug": "case2_anchor_uncertainty",
+      "title": "Case 2: Jump/Occlusion Anchor Uncertainty -> Excluded From Spatial Metrics",
+      "image": "C:\\Users\\chan0\\Personal Project\\Pattern-More-Than-Badminton\\pattern-more-than-badminton\\docs\\assets\\failure_cases\\case2_anchor_uncertainty.png",
+      "rally_id": 1,
+      "rally_status": "COMPLETE",
+      "stroke_index": 1,
+      "hit_frame": 11567,
+      "timestamp_sec": 385.5667,
+      "hitter_player_id": "P2",
+      "shuttle_state_at_hit": "OBSERVED",
+      "shuttle_observed_ratio_window": 0.1935,
+      "anchor_uncertainty_flag": true,
+      "inference_status": "ABSTAIN",
+      "modality_route": "abstained",
+      "canonical_action": "UNKNOWN",
+      "action_confidence": 0.3573,
+      "rule_conflict_flags": [],
+      "requires_human_review": false,
+      "pattern_suppressed": "Stroke 1 gated out (INFERENCE_ABSTAIN); multi-stroke tactical chain paused to prevent hallucination."
+    },
+    {
+      "slug": "case3_camera_cut_mid_rally",
+      "title": "Case 3: Mid-Rally Broadcast Camera Cut -> INCOMPLETE_RALLY",
+      "image": "C:\\Users\\chan0\\Personal Project\\Pattern-More-Than-Badminton\\pattern-more-than-badminton\\docs\\assets\\failure_cases\\case3_camera_cut_mid_rally.png",
+      "rally_id": 21,
+      "rally_status": "INCOMPLETE_RALLY",
+      "stroke_index": 6,
+      "hit_frame": 35220,
+      "timestamp_sec": 1174.0,
+      "hitter_player_id": "P1",
+      "shuttle_state_at_hit": "OBSERVED",
+      "shuttle_observed_ratio_window": 0.4444,
+      "anchor_uncertainty_flag": true,
+      "inference_status": "ACCEPTED",
+      "modality_route": "dual_stream",
+      "canonical_action": "clear",
+      "action_confidence": 0.8528,
+      "rule_conflict_flags": [
+        "CAMERA_CUT_MID_RALLY"
+      ],
+      "requires_human_review": true,
+      "pattern_suppressed": "Stroke 6 gated out (INCOMPLETE_RALLY, CAMERA_CUT_MID_RALLY); multi-stroke tactical chain paused to prevent hallucination."
+    },
+    {
+      "slug": "case4_consecutive_same_hitter",
+      "title": "Case 4: Missed Touch / Net Scramble -> Non-Destructive Conflict Flag",
+      "image": "C:\\Users\\chan0\\Personal Project\\Pattern-More-Than-Badminton\\pattern-more-than-badminton\\docs\\assets\\failure_cases\\case4_consecutive_same_hitter.png",
+      "rally_id": 1,
+      "rally_status": "COMPLETE",
+      "stroke_index": 2,
+      "hit_frame": 11656,
+      "timestamp_sec": 388.5333,
+      "hitter_player_id": "P2",
+      "shuttle_state_at_hit": "OBSERVED",
+      "shuttle_observed_ratio_window": 0.7097,
+      "anchor_uncertainty_flag": true,
+      "inference_status": "ACCEPTED",
+      "modality_route": "dual_stream",
+      "canonical_action": "serve",
+      "action_confidence": 0.993,
+      "rule_conflict_flags": [
+        "CONSECUTIVE_SAME_HITTER"
+      ],
+      "requires_human_review": true,
+      "pattern_suppressed": "Stroke 2 gated out (CONSECUTIVE_SAME_HITTER); multi-stroke tactical chain paused to prevent hallucination."
+    }
+  ]
+}

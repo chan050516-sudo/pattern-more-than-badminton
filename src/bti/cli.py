@@ -13,7 +13,8 @@ from bti.stage1_perception.court import CourtCalibration
 from bti.stage1_perception.pipeline import Stage1Config, run_stage1_perception
 from bti.stage2_events import HitDetectorConfig, compile_match_tactical_ir
 from bti.stage3_classifier.inference import classify_tactical_ir_with_stage3
-from bti.viz import render_match_debug_highlights
+from bti.stage4_tactics import TacticalFilterConfig, export_tactical_report
+from bti.viz import export_viewer_bundle, render_match_debug_highlights
 
 
 def _parse_corners(raw: str) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
@@ -59,7 +60,23 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("--tracknet-repo", type=Path, default=Path("third_party/TrackNetV3"))
     p_comp.add_argument("--tracknet-step", type=int, default=8)
     p_comp.add_argument("--stage3-weights-dir", type=Path, default=None, help="Optional weights/stage3 dir to run Stage 3 + Reliability Routing")
+    p_comp.add_argument("--skip-tactics", action="store_true", help="Skip Stage 4 tactical reports & pattern extraction")
+    p_comp.add_argument("--export-viewer", action="store_true", help="Also export compact sharded viewer_bundle/ for React+Canvas player")
     p_comp.add_argument("--skip-debug-video", action="store_true")
+
+    p_ana = sub.add_parser("analyze", help="Run Stage 4 tactical analytics, transition matrices & deterministic patterns on an IR JSON")
+    p_ana.add_argument("ir_path", type=Path, help="Path to match_tactical_ir.json")
+    p_ana.add_argument("--out-dir", type=Path, required=True, help="Output directory for CSV/JSON/PNG tactical reports")
+    p_ana.add_argument("--include-flagged", action="store_true", help="Include human-review/incomplete/abstain events (default filters them out)")
+
+    p_exp = sub.add_parser("export-viewer", help="Export compact sharded viewer_bundle/ for React+Canvas player")
+    p_exp.add_argument("ir_path", type=Path)
+    p_exp.add_argument("--stage1-cache", type=Path, required=True)
+    p_exp.add_argument("--corners", type=str, required=True, help="tl_x,tl_y,tr_x,tr_y,bl_x,bl_y,br_x,br_y")
+    p_exp.add_argument("--corners-type", choices=["singles", "doubles"], default="doubles")
+    p_exp.add_argument("--out-dir", type=Path, required=True)
+    p_exp.add_argument("--segments", type=Path, default=None)
+    p_exp.add_argument("--video-filename", type=str, default=None)
 
     args = parser.parse_args(argv)
 
@@ -129,6 +146,21 @@ def main(argv: list[str] | None = None) -> int:
         TacticalIRDocument.model_validate_json(ir_path.read_text(encoding="utf-8"))
         print(f"[CLI] Stage 2 complete: {json.dumps(s2_stats)}", flush=True)
 
+        if not args.skip_tactics:
+            t4_res = export_tactical_report(ir_doc, out_dir=out_dir / "tactical_report")
+            print(f"[CLI] Stage 4 complete: {json.dumps(t4_res)}", flush=True)
+
+        if args.export_viewer:
+            v_res = export_viewer_bundle(
+                ir_doc=ir_doc,
+                stage1_cache_dir=s1_cache,
+                calibration=cal,
+                out_dir=out_dir / "viewer_bundle",
+                segments_manifest=manifest,
+                video_filename=args.video.name,
+            )
+            print(f"[CLI] Viewer bundle exported: {json.dumps(v_res)}", flush=True)
+
         if not args.skip_debug_video:
             viz_res = render_match_debug_highlights(
                 video_path=args.video,
@@ -139,6 +171,38 @@ def main(argv: list[str] | None = None) -> int:
                 keyframe_grid_path=out_dir / "annotated_debug_keyframes.png",
             )
             print(f"[CLI] Debug video rendered: {json.dumps(viz_res)}", flush=True)
+        return 0
+    if args.command == "analyze":
+        ir_doc = TacticalIRDocument.model_validate_json(args.ir_path.read_text(encoding="utf-8"))
+        f_cfg = TacticalFilterConfig(
+            exclude_human_review=not args.include_flagged,
+            exclude_incomplete_rallies=not args.include_flagged,
+            exclude_abstained=not args.include_flagged,
+        )
+        res = export_tactical_report(ir_doc, out_dir=args.out_dir, config=f_cfg)
+        print(json.dumps(res, indent=2), flush=True)
+        return 0
+    if args.command == "export-viewer":
+        ir_doc = TacticalIRDocument.model_validate_json(args.ir_path.read_text(encoding="utf-8"))
+        corners = _parse_corners(args.corners)
+        if args.corners_type == "doubles":
+            cal = CourtCalibration.from_doubles_corners(*corners, version=f"{ir_doc.pipeline_metadata.match_id}_viewer_v1")
+        else:
+            cal = CourtCalibration.from_singles_corners(*corners, version=f"{ir_doc.pipeline_metadata.match_id}_viewer_v1")
+        seg_m = (
+            SegmentsManifest.model_validate_json(args.segments.read_text(encoding="utf-8"))
+            if args.segments is not None and args.segments.exists()
+            else None
+        )
+        res = export_viewer_bundle(
+            ir_doc=ir_doc,
+            stage1_cache_dir=args.stage1_cache,
+            calibration=cal,
+            out_dir=args.out_dir,
+            segments_manifest=seg_m,
+            video_filename=args.video_filename,
+        )
+        print(json.dumps(res, indent=2), flush=True)
         return 0
     return 1
 

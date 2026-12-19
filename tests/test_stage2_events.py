@@ -11,7 +11,13 @@ from bti.schemas.tactical_ir import (
     ObservedFacts,
     StrokeEvent,
 )
-from bti.stage2_events.hit_detector import HitDetectorConfig, detect_segment_hits
+from bti.stage2_events.compiler import _infer_rally_game_numbers
+from bti.stage2_events.hit_detector import (
+    HitDetectorConfig,
+    _is_floor_bounce,
+    _player_reach_distance,
+    detect_segment_hits,
+)
 from bti.stage2_events.validator import validate_rally_events
 
 
@@ -126,3 +132,88 @@ def test_synthetic_rally_hit_detection() -> None:
     assert len(hits) == 3
     assert all(abs(a - b) <= 1 for a, b in zip(hit_locals, [20, 45, 70]))
     assert [h.hitter_candidate for h in hits] == ["player_bottom", "player_top", "player_bottom"]
+
+
+def test_three_set_game_number_inference() -> None:
+    """3-set match: 11-pt & medical breaks without end-switch stay in same set; >95s + flip increments."""
+    rallies = [
+        (10.0, 20.0, "P1"),     # Set 1 early
+        (95.0, 108.0, "P1"),    # Set 1 after 75s 11-pt interval (same side -> still Set 1)
+        (250.0, 262.0, "P2"),   # Set 2 after 142s break + side flip -> Set 2
+        (430.0, 445.0, "P2"),   # Set 2 after 168s medical/mopping timeout (SAME side -> still Set 2!)
+        (580.0, 595.0, "P1"),   # Set 3 after 135s break + side flip -> Set 3
+        (625.0, 638.0, "P2"),   # Set 3 11-pt side switch (30s gap -> still Set 3!)
+    ]
+    assert _infer_rally_game_numbers(rallies) == [1, 1, 2, 2, 3, 3]
+
+
+def test_collinear_downward_smash_detected_with_chord_velocity() -> None:
+    """Top player smashing a falling clear straight downward (small angle, huge +speed impulse)."""
+    n = 60
+    frame_ids = np.arange(2000, 2000 + n, dtype=np.int32)
+    ts = np.arange(n, dtype=np.float64) / 30.0
+    sh_x = np.full(n, 640.0, dtype=np.float32)
+    sh_y = np.zeros(n, dtype=np.float32)
+    sh_c = np.full(n, 0.9, dtype=np.float32)
+
+    # 0..20: falling gently toward top player at +6 px/f (y=120 -> 240)
+    # 20..30: top player smashes straight downward at +32 px/f (y=240 -> 560)
+    # 30..59: bottom player lifts upward at -10 px/f (y=560 -> 270)
+    for i in range(n):
+        if i <= 20:
+            sh_y[i] = 120.0 + 6.0 * i
+        elif i <= 30:
+            sh_y[i] = 240.0 + 32.0 * (i - 20)
+        else:
+            sh_y[i] = 560.0 - 10.0 * (i - 30)
+
+    top_pres = np.ones(n, dtype=bool)
+    bot_pres = np.ones(n, dtype=bool)
+    top_bbox = np.tile(np.array([610.0, 260.0, 670.0, 360.0], dtype=np.float32), (n, 1))
+    bot_bbox = np.tile(np.array([610.0, 510.0, 670.0, 610.0], dtype=np.float32), (n, 1))
+    top_kpts = np.zeros((n, 17, 3), dtype=np.float32)
+    bot_kpts = np.zeros((n, 17, 3), dtype=np.float32)
+    top_kpts[:, 10] = [640.0, 265.0, 0.95]
+    bot_kpts[:, 10] = [640.0, 555.0, 0.95]
+
+    hits = detect_segment_hits(
+        frame_ids, ts, sh_x, sh_y, sh_c,
+        top_pres, top_bbox, top_kpts,
+        bot_pres, bot_bbox, bot_kpts,
+        config=HitDetectorConfig(),
+    )
+    locals_found = [h.local_idx for h in hits]
+    assert any(abs(li - 20) <= 2 for li in locals_found), f"Missed collinear smash at 20: {locals_found}"
+    assert any(abs(li - 30) <= 2 for li in locals_found), f"Missed bottom lift at 30: {locals_found}"
+
+
+def test_overhead_reach_preserves_jump_smash() -> None:
+    """Shuttle 0.45*bh above head/wrist during an overhead smash stays close under Fix 1."""
+    bbox = np.array([600.0, 300.0, 660.0, 400.0], dtype=np.float32)  # bh = 100
+    kpts = np.zeros((17, 3), dtype=np.float32)
+    kpts[10] = [635.0, 305.0, 0.95]  # raised wrist near head top
+    # Contact 42px above head/wrist (racket tip smash)
+    d_overhead = _player_reach_distance(635.0, 260.0, True, bbox, kpts, overhead_relaxed=True)
+    # Far post-smash flight 130px sideways away
+    d_far = _player_reach_distance(780.0, 350.0, True, bbox, kpts, overhead_relaxed=True)
+    assert d_overhead < 12.0
+    assert d_far > 80.0
+
+
+def test_floor_bounce_guard_is_bh_normalized() -> None:
+    """Floor bounce rejected when shuttle is at feet and wrist > 0.42*bh away, but NOT during low dig."""
+    cfg = HitDetectorConfig(use_deadball_filter=True, bounce_wrist_bh_ratio=0.42)
+    bbox = np.array([600.0, 400.0, 670.0, 550.0], dtype=np.float32)  # bh = 150, y2 = 550
+    v_in = np.array([2.0, 10.0])
+    v_out = np.array([1.5, -4.0])
+
+    # Standing upright watching shuttle bounce at feet (wrist at y=460 -> d_wrist=85 > 0.42*150=63)
+    kpts_standing = np.zeros((17, 3), dtype=np.float32)
+    kpts_standing[10] = [635.0, 460.0, 0.95]
+    assert _is_floor_bounce(635.0, 545.0, v_in, v_out, bbox, kpts_standing, cfg) is True
+
+    # Lunging low defensive dig (wrist at y=525 -> d_wrist=20 < 63 -> real stroke, NOT floor bounce!)
+    kpts_dig = np.zeros((17, 3), dtype=np.float32)
+    kpts_dig[10] = [635.0, 525.0, 0.95]
+    assert _is_floor_bounce(635.0, 545.0, v_in, v_out, bbox, kpts_dig, cfg) is False
+

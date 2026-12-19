@@ -15,8 +15,9 @@ Computes all Phase 1 v3.1.1 fields:
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Sequence
 
 import numpy as np
 
@@ -173,12 +174,86 @@ def _window_velocity_mps(
     return (round(vx, 3), round(vy, 3))
 
 
+def _get_code_revision() -> str:
+    """Return short git revision (with `-dirty` suffix if modified) for auditability."""
+    try:
+        repo_dir = Path(__file__).resolve().parents[3]
+        rev = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_dir),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+        dirty = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo_dir),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+        return f"{rev}-dirty" if dirty else rev
+    except Exception:
+        return "unknown"
+
+
+def _infer_rally_game_numbers(
+    rally_meta: list[tuple[float, float, str]],
+    game_split_frames: Sequence[int] | None = None,
+    rally_first_frames: Sequence[int] | None = None,
+    set_break_gap_sec: float = 95.0,
+    unconditional_break_gap_sec: float = 140.0,
+) -> list[int]:
+    """Infer 1/2/3-set game numbers from explicit split frames or inter-set broadcast breaks.
+
+    Each entry in `rally_meta` is `(first_ts_sec, last_ts_sec, top_player_id)`.
+    In BWF singles, set intervals are ~120s+ accompanied by an end-switch (top_player_id flips),
+    whereas 11-point mid-game intervals in Sets 1/2 are ~60s with NO end-switch, and the Set 3
+    11-point end-switch has a short gap (~15-30s).
+    """
+    if not rally_meta:
+        return []
+
+    if game_split_frames is not None and rally_first_frames is not None:
+        splits = sorted(int(f) for f in game_split_frames)
+        out: list[int] = []
+        for hf in rally_first_frames:
+            g = 1
+            for sp in splits:
+                if hf >= sp:
+                    g += 1
+            out.append(min(3, g))
+        return out
+
+    games: list[int] = [1]
+    cur_game = 1
+    prev_end_ts = rally_meta[0][1]
+    prev_top_pid = rally_meta[0][2]
+
+    for start_ts, end_ts, top_pid in rally_meta[1:]:
+        gap = start_ts - prev_end_ts
+        known_sides = (top_pid in ("P1", "P2")) and (prev_top_pid in ("P1", "P2"))
+        side_switched = known_sides and (top_pid != prev_top_pid)
+        if cur_game < 3 and (
+            (gap >= set_break_gap_sec and side_switched)
+            or (not known_sides and gap >= unconditional_break_gap_sec)
+        ):
+            cur_game += 1
+        games.append(cur_game)
+        prev_end_ts = end_ts
+        if top_pid in ("P1", "P2"):
+            prev_top_pid = top_pid
+
+    return games
+
+
 def compile_match_tactical_ir(
     match_id: str,
     stage1_cache_dir: str | Path,
     players: dict[str, PlayerInfo] | None = None,
     hit_config: HitDetectorConfig | None = None,
     game_split_frame: int | None = None,
+    game_split_frames: Sequence[int] | None = None,
     frame_height_px: int = 720,
 ) -> tuple[TacticalIRDocument, dict]:
     """Run Stage 2 hit detection, validation, and v3.1.1 compilation across all cached Stage 1 segments."""
@@ -243,9 +318,10 @@ def compile_match_tactical_ir(
             raw_dets,
             conf_threshold=cfg.shuttle_conf_thresh,
             max_px_per_frame=cfg.max_px_per_frame,
-            max_interp_gap=4,
+            max_interp_gap=cfg.max_interp_gap,
             protected_hit_frames=hit_frame_list,
             hit_window_radius=3,
+            reject_two_frame_glitches=cfg.reject_two_frame_glitches,
         )
         shuttle_by_f = {p.frame_idx: p for p in shuttle_traj}
 
@@ -383,12 +459,8 @@ def compile_match_tactical_ir(
                 if h_anchor != "UNKNOWN" and h_side != "UNKNOWN":
                     prev_anchor_by_side[h_side] = h_anchor
 
-                # Game number (if split frame provided or inferred via side switch)
+                # Game number assigned post-loop using full-match inter-set break inference
                 game_num: int | None = None
-                if game_split_frame is not None:
-                    game_num = 1 if hf < game_split_frame else 2
-                elif top_pid in ("P1", "P2"):
-                    game_num = 1 if top_pid == "P1" else 2
 
                 ev = StrokeEvent(
                     rally_id=global_rally_id,
@@ -467,6 +539,56 @@ def compile_match_tactical_ir(
             )
             all_events.extend(validated_rally)
 
+    # Post-pass: assign 1/2/3-set game_number consistently across the entire match
+    if all_events:
+        rally_order: list[int] = []
+        rally_events_map: dict[int, list[StrokeEvent]] = {}
+        rally_top_pid: dict[int, str] = {}
+        for ev in all_events:
+            rid = ev.rally_id
+            if rid not in rally_events_map:
+                rally_order.append(rid)
+                rally_events_map[rid] = []
+            rally_events_map[rid].append(ev)
+            if ev.observed.hitter_candidate == "player_top" and ev.observed.hitter_player_id in ("P1", "P2"):
+                rally_top_pid[rid] = ev.observed.hitter_player_id
+            elif ev.observed.hitter_candidate == "player_bottom" and ev.observed.hitter_player_id in ("P1", "P2"):
+                rally_top_pid.setdefault(rid, "P2" if ev.observed.hitter_player_id == "P1" else "P1")
+
+        rally_meta = [
+            (
+                rally_events_map[rid][0].timing.timestamp_sec,
+                rally_events_map[rid][-1].timing.timestamp_sec,
+                rally_top_pid.get(rid, "UNKNOWN"),
+            )
+            for rid in rally_order
+        ]
+        rally_first_frames = [rally_events_map[rid][0].timing.hit_frame for rid in rally_order]
+        splits: Sequence[int] | None = (
+            game_split_frames
+            if game_split_frames is not None
+            else ([game_split_frame] if game_split_frame is not None else None)
+        )
+        inferred_games = _infer_rally_game_numbers(
+            rally_meta,
+            game_split_frames=splits,
+            rally_first_frames=rally_first_frames,
+        )
+        rid_to_game = dict(zip(rally_order, inferred_games))
+        all_events = [
+            ev.model_copy(
+                update={
+                    "rally_context": ev.rally_context.model_copy(
+                        update={"game_number": rid_to_game[ev.rally_id]}
+                    )
+                    if ev.rally_context is not None
+                    else RallyContext(game_number=rid_to_game[ev.rally_id])
+                }
+            )
+            for ev in all_events
+        ]
+
+    conf_tag = f"conf{int(round(cfg.shuttle_conf_thresh * 100)):03d}"
     doc = TacticalIRDocument(
         pipeline_metadata=PipelineMetadata(
             schema_version="3.1.1",
@@ -476,10 +598,12 @@ def compile_match_tactical_ir(
             players=players or {},
             models=ModelVersions(
                 pose="yolov8m-pose",
-                shuttle="tracknetv3_fp16_step4_conf040",
+                shuttle=f"tracknetv3_fp16_{conf_tag}",
                 stroke_classifier="none_phase1_abstain",
             ),
             homography_calibration_version=stage1_index["homography_calibration_version"],
+            stage2_config=cfg.to_dict(),
+            code_revision=_get_code_revision(),
         ),
         events=all_events,
     )

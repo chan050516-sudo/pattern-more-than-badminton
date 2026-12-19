@@ -43,6 +43,7 @@ def build_three_state_trajectory(
     protected_hit_frames: Sequence[int] = (),
     hit_window_radius: int = 3,
     max_direction_change_deg: float = 45.0,
+    reject_two_frame_glitches: bool = False,
 ) -> list[ShuttlePoint]:
     """Convert raw per-frame TrackNetV3 detections into a v3.1 three-state trajectory."""
     ordered = sorted(raw_detections, key=lambda d: d.frame_idx)
@@ -83,6 +84,25 @@ def build_three_state_trajectory(
         # Reject isolated single-frame teleport spikes (violates both neighbors)
         if bad_prev and bad_next:
             to_reject.add(idx)
+
+    # Optional Step 2b (isolated ablation): reject 2-frame consecutive teleport glitches (e.g. LED flicker)
+    if reject_two_frame_glitches:
+        rem = [i for i in obs_indices if i not in to_reject]
+        for pos in range(1, len(rem) - 2):
+            i_prev, i_a, i_b, i_next = rem[pos - 1], rem[pos], rem[pos + 1], rem[pos + 2]
+            p_prev, p_a, p_b, p_next = pts[i_prev], pts[i_a], pts[i_b], pts[i_next]
+            assert (
+                p_prev.x is not None and p_prev.y is not None
+                and p_a.x is not None and p_a.y is not None
+                and p_b.x is not None and p_b.y is not None
+                and p_next.x is not None and p_next.y is not None
+            )
+            sp_in = float(np.hypot(p_a.x - p_prev.x, p_a.y - p_prev.y)) / max(1, p_a.frame_idx - p_prev.frame_idx)
+            sp_out = float(np.hypot(p_next.x - p_b.x, p_next.y - p_b.y)) / max(1, p_next.frame_idx - p_b.frame_idx)
+            sp_bridge = float(np.hypot(p_next.x - p_prev.x, p_next.y - p_prev.y)) / max(1, p_next.frame_idx - p_prev.frame_idx)
+            if sp_in > max_px_per_frame and sp_out > max_px_per_frame and sp_bridge <= max_px_per_frame:
+                to_reject.add(i_a)
+                to_reject.add(i_b)
 
     for idx in to_reject:
         pts[idx] = ShuttlePoint(pts[idx].frame_idx, None, None, pts[idx].confidence, "UNKNOWN")

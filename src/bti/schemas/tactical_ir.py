@@ -10,7 +10,7 @@ Backward-compatible with v3.1. Strictly isolates:
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -63,6 +63,8 @@ class PipelineMetadata(BaseModel):
     players: dict[str, PlayerInfo] = Field(default_factory=dict)
     models: ModelVersions
     homography_calibration_version: str = Field(..., min_length=1)
+    stage2_config: dict[str, Any] | None = None
+    code_revision: str | None = None
 
     @model_validator(mode="after")
     def _validate_singles_dimensions(self) -> PipelineMetadata:

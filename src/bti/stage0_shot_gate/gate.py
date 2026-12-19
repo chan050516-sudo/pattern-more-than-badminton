@@ -79,12 +79,44 @@ def _auto_build_main_cam_template(
     green_ratios: np.ndarray,
     sym_scores: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    combined = green_ratios * sym_scores
-    order = np.argsort(combined)[::-1]
-    top_k = max(30, min(200, len(order) // 8))
-    candidates = order[:top_k]
-    pick = candidates[np.linspace(0, len(candidates) - 1, min(60, len(candidates)), dtype=int)]
-    template_bgr = np.median(thumbs_bgr[pick], axis=0).astype(np.uint8)
+    """Discover the canonical static rear-high main-cam template via dominant NCC medoid cluster.
+
+    Avoids locking onto zoomed-in green-floor close-ups (which have higher raw green ratio than
+    the full wide court) by subsampling across the full match duration and selecting the largest
+    high-agreement (NCC >= 0.85) static-camera cluster.
+    """
+    n = len(thumbs_bgr)
+    eligible = np.flatnonzero((green_ratios >= 0.28) & (sym_scores >= 0.70))
+    if len(eligible) < 20:
+        combined = green_ratios * sym_scores
+        eligible = np.argsort(combined)[::-1][: max(30, min(200, n // 8))]
+
+    # Uniformly subsample up to 360 candidates spanning the full video timeline
+    if len(eligible) > 360:
+        pick_idx = eligible[np.linspace(0, len(eligible) - 1, 360, dtype=int)]
+    else:
+        pick_idx = eligible
+
+    # Vectorized pairwise NCC on lower-court grayscale ROI [34:90, 10:150]
+    vecs = np.empty((len(pick_idx), 56 * 140), dtype=np.float32)
+    for i, fi in enumerate(pick_idx):
+        g = cv2.cvtColor(thumbs_bgr[fi], cv2.COLOR_BGR2GRAY).astype(np.float32)[34:90, 10:150].ravel()
+        g -= g.mean()
+        norm = float(np.linalg.norm(g))
+        vecs[i] = g / norm if norm > 1e-6 else 0.0
+
+    sim = vecs @ vecs.T
+    # Medoid = candidate with most strong-agreement neighbors (NCC >= 0.85)
+    neighbor_counts = (sim >= 0.85).sum(axis=1)
+    best_i = int(np.argmax(neighbor_counts))
+    inliers = pick_idx[sim[best_i] >= 0.85]
+    if len(inliers) < 10:
+        inliers = pick_idx[np.argsort(sim[best_i])[::-1][: min(40, len(pick_idx))]]
+
+    # Cap median stack to 80 evenly spaced inliers for speed & clean median
+    if len(inliers) > 80:
+        inliers = inliers[np.linspace(0, len(inliers) - 1, 80, dtype=int)]
+    template_bgr = np.median(thumbs_bgr[inliers], axis=0).astype(np.uint8)
     template_gray = cv2.cvtColor(template_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
     return template_bgr, template_gray
 

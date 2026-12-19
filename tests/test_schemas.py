@@ -246,3 +246,24 @@ def test_v311_rejects_invalid_launch_angle_and_bad_probs() -> None:
     with pytest.raises(ValidationError):
         TacticalIRDocument.model_validate(payload4)
 
+
+def test_stage2_config_and_code_revision_serialize_roundtrip() -> None:
+    payload = _example_ir_payload()
+    payload["pipeline_metadata"]["stage2_config"] = {
+        "shuttle_conf_thresh": 0.40,
+        "max_interp_gap": 4,
+        "hit_score_thresh": 0.48,
+        "min_hit_gap_frames": 9,
+    }
+    payload["pipeline_metadata"]["code_revision"] = "56f1eda6"
+    doc = TacticalIRDocument.model_validate(payload)
+    assert doc.pipeline_metadata.stage2_config is not None
+    assert doc.pipeline_metadata.stage2_config["hit_score_thresh"] == 0.48
+    assert doc.pipeline_metadata.code_revision == "56f1eda6"
+
+    # Backward compatibility: omitting stage2_config/code_revision still validates
+    legacy_doc = TacticalIRDocument.model_validate(_example_ir_payload())
+    assert legacy_doc.pipeline_metadata.stage2_config is None
+    assert legacy_doc.pipeline_metadata.code_revision is None
+
+

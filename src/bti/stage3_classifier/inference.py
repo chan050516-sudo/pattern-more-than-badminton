@@ -53,6 +53,11 @@ def classify_tactical_ir_with_stage3(
 
     cdir = Path(stage1_cache_dir)
     s1_idx = json.loads((cdir / "stage1_index.json").read_text(encoding="utf-8"))
+    s2_cfg = ir_doc.pipeline_metadata.stage2_config or {}
+    sh_conf_thresh = float(s2_cfg.get("shuttle_conf_thresh", 0.40))
+    sh_max_px = float(s2_cfg.get("max_px_per_frame", 110.0))
+    sh_max_gap = int(s2_cfg.get("max_interp_gap", 4))
+    sh_reject_2f = bool(s2_cfg.get("reject_two_frame_glitches", False))
     seg_data = []
     f_to_seg: dict[int, tuple[int, int]] = {}
     for si, sm in enumerate(s1_idx["segments"]):
@@ -69,7 +74,13 @@ def classify_tactical_ir_with_stage3(
             for i in range(len(fids))
         ]
         traj = build_three_state_trajectory(
-            raw_dets, conf_threshold=0.40, max_interp_gap=4, protected_hit_frames=ev_hits, hit_window_radius=3
+            raw_dets,
+            conf_threshold=sh_conf_thresh,
+            max_px_per_frame=sh_max_px,
+            max_interp_gap=sh_max_gap,
+            protected_hit_frames=ev_hits,
+            hit_window_radius=3,
+            reject_two_frame_glitches=sh_reject_2f,
         )
         sh_xy = np.array(
             [[p.x, p.y] if (p.state == "OBSERVED" and p.x is not None) else [np.nan, np.nan] for p in traj],

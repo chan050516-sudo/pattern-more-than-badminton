@@ -87,3 +87,22 @@ def test_singles_court_roundtrip_and_zones() -> None:
     assert classify_interception_zone((4.5, 7.5), "player_bottom") == "front_right"
     assert classify_interception_zone((0.8, 12.0), "player_bottom") == "back_left"
     assert classify_interception_zone((2.5, 5.5), "player_top") == "front_center"
+
+
+def test_three_state_optional_two_frame_glitch_filter() -> None:
+    """Two consecutive TrackNet background teleport frames are rejected only when enabled."""
+    raw = [
+        RawShuttleDetection(0, 200.0, 200.0, 0.9),
+        RawShuttleDetection(1, 210.0, 200.0, 0.9),
+        RawShuttleDetection(2, 650.0, 500.0, 0.9),  # 2-frame teleport glitch
+        RawShuttleDetection(3, 655.0, 502.0, 0.9),  # 2-frame teleport glitch
+        RawShuttleDetection(4, 240.0, 200.0, 0.9),
+        RawShuttleDetection(5, 250.0, 200.0, 0.9),
+    ]
+    traj_off = build_three_state_trajectory(raw, conf_threshold=0.5, max_interp_gap=0, reject_two_frame_glitches=False)
+    assert traj_off[2].state == "OBSERVED" and traj_off[3].state == "OBSERVED"
+
+    traj_on = build_three_state_trajectory(raw, conf_threshold=0.5, max_interp_gap=0, reject_two_frame_glitches=True)
+    assert traj_on[2].state == "UNKNOWN" and traj_on[3].state == "UNKNOWN"
+    assert traj_on[1].state == "OBSERVED" and traj_on[4].state == "OBSERVED"
+

@@ -141,12 +141,15 @@ def render_match_debug_highlights(
             )
             for i in range(len(fids))
         ]
+        s2_cfg = ir_doc.pipeline_metadata.stage2_config or {}
         traj = build_three_state_trajectory(
             raw_dets,
-            conf_threshold=0.40,
-            max_interp_gap=4,
+            conf_threshold=float(s2_cfg.get("shuttle_conf_thresh", 0.40)),
+            max_px_per_frame=float(s2_cfg.get("max_px_per_frame", 110.0)),
+            max_interp_gap=int(s2_cfg.get("max_interp_gap", 4)),
             protected_hit_frames=[e.timing.hit_frame for e in r_events],
             hit_window_radius=3,
+            reject_two_frame_glitches=bool(s2_cfg.get("reject_two_frame_glitches", False)),
         )
         shuttle_by_f: dict[int, ShuttlePoint] = {p.frame_idx: p for p in traj}
 

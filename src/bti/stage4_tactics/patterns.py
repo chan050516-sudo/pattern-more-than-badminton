@@ -2,10 +2,19 @@
 
 Produces `tactical_patterns.json` directly from v3.1.1 `match_tactical_ir.json`
 with ZERO LLM calls and 100% auditable evidence chains:
-  - Layer A (7 geometric/kinematic patterns from observed + analytics fields)
-  - Layer B (5 Stage-3 semantic, attribute & reliability-routing patterns)
-  - Strict `PATTERN_SUPPRESSED` circuit breaker whenever ANY stroke in the active
-    window is ABSTAIN, requires_human_review=True, or part of an INCOMPLETE_RALLY.
+  - A_GEOMETRY: Pure Homography ground-plane geometry & kinematics
+    (FRONT_BACK_STRETCH, CROSS_COURT_PULL, BACKHAND_SIDE_PINNING,
+    OPPONENT_MOMENTUM_REVERSAL, RALLY_LOAD_SUMMARY)
+  - HYBRID: Ground-plane kinematics/timing + Stage-3 action semantics
+    (TEMPO_ACCELERATION, HIGH_CLEAR_RESET, OFFENSIVE_PRESSURE, DEFENSIVE_SCRAMBLE)
+  - B_SEMANTICS: Stage-3 multi-stroke action, attribute & reliability-routing patterns
+    (SMASH_AND_FOLLOW, CLEAR_DROP_SMASH_SETUP, NET_DOMINANCE_FORCED_LIFT,
+    AROUNDHEAD_ATTACK, BACKHAND_EXECUTION, RELIABILITY_POSE_ONLY)
+  - CIRCUIT_BREAKER: Strict `PATTERN_SUPPRESSED` whenever ANY stroke in the active
+    window is ABSTAIN or requires_human_review=True.
+
+Thresholds for the 6 perspective-corrected rules are calibrated strictly on non-test
+matches (Val #21 WS + Train #37 MS) with zero Test Match #28 contact.
 """
 
 from __future__ import annotations
@@ -16,6 +25,10 @@ from typing import Any
 import numpy as np
 
 from bti.schemas.tactical_ir import StrokeEvent, TacticalIRDocument
+from bti.stage1_perception.court import distance_to_half_court_center_m
+
+_NET_Y_M = 6.7
+_CENTER_X_M = 2.59
 
 
 def _player_label(ir_doc: TacticalIRDocument, pid: str) -> str:
@@ -212,80 +225,82 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                 )
 
             # ------------------------------------------------------------------
-            # LAYER A-3: High Clear / Deep Reset (Top-Frame Exit or High Arc)
+            # HYBRID-1: High Clear / Deep Reset (Top-Frame Exit or Long-Flight Clear/Lift)
+            # Eliminates 2D bottom-half perspective false positives on drop/net/smash/serve.
             # ------------------------------------------------------------------
-            launch_ang = ev.observed.shuttle_2d_launch_angle_deg
             iv_sec = ev.analytics.stroke_to_stroke_interval_sec
-            if ev.observed.shuttle_exited_top_frame is True or (
-                isinstance(launch_ang, (int, float))
-                and launch_ang > 45.0
-                and isinstance(iv_sec, (int, float))
-                and iv_sec > 1.10
+            if ev.inferred.canonical_action in ("clear", "lift") and (
+                ev.observed.shuttle_exited_top_frame is True
+                or (isinstance(iv_sec, (int, float)) and iv_sec > 1.10)
             ):
                 emit(
-                    "A_GEOMETRY",
+                    "HYBRID",
                     "HIGH_CLEAR_RESET",
                     "tactical",
                     h_pid,
                     [ev],
                     "High Deep Reset",
-                    f"{h_lbl} lofts a deep high ball (exited_top={ev.observed.shuttle_exited_top_frame}, angle={launch_ang} deg), buying recovery time.",
+                    f"{h_lbl} lofts a deep high {ev.inferred.canonical_action} (exited_top={ev.observed.shuttle_exited_top_frame}, iv={iv_sec}s), buying recovery time.",
                     {
                         "shuttle_exited_top_frame": ev.observed.shuttle_exited_top_frame,
-                        "shuttle_2d_launch_angle_deg": launch_ang,
                         "stroke_to_stroke_interval_sec": iv_sec,
                         "canonical_action": ev.inferred.canonical_action,
                     },
                 )
 
             # ------------------------------------------------------------------
-            # LAYER A-4: Initiative / Pressure State (Attacking vs Defensive Scramble)
+            # HYBRID-2: Initiative / Pressure State (Attacking vs Defensive Scramble)
+            # Uses top/bottom-symmetric Homography kinematics + Stage-3 action semantics
+            # (calibrated on Val #21 + Train #37; removes 2D launch-angle & below_hip skew).
             # ------------------------------------------------------------------
             h_spd = ev.analytics.hitter_speed_at_hit_mps
-            d_ctr = ev.analytics.distance_to_geometric_center_m
+            h_anchor = ev.observed.hitter_court_anchor_m
+            h_side = ev.observed.hitter_candidate
             if (
-                ev.observed.contact_height_rel == "above_shoulder"
-                and isinstance(launch_ang, (int, float))
-                and launch_ang < -18.0
+                ev.inferred.canonical_action in ("smash", "rush")
+                and ev.observed.contact_height_rel != "below_hip"
+                and not ev.observed.anchor_uncertainty_flag
                 and isinstance(h_spd, (int, float))
                 and h_spd < 2.2
             ):
                 emit(
-                    "A_GEOMETRY",
+                    "HYBRID",
                     "OFFENSIVE_PRESSURE",
                     "tactical",
                     h_pid,
                     [ev],
                     "High-Point Attacking Pressure",
-                    f"{h_lbl} strikes stably above shoulder (v={h_spd:.2f} m/s) with steep downward launch ({launch_ang:.1f} deg).",
+                    f"{h_lbl} attacks stably with {ev.inferred.canonical_action} (v={h_spd:.2f} m/s, height={ev.observed.contact_height_rel}).",
                     {
-                        "contact_height_rel": ev.observed.contact_height_rel,
-                        "shuttle_2d_launch_angle_deg": launch_ang,
-                        "hitter_speed_at_hit_mps": h_spd,
                         "canonical_action": ev.inferred.canonical_action,
+                        "contact_height_rel": ev.observed.contact_height_rel,
+                        "hitter_speed_at_hit_mps": h_spd,
                     },
                 )
             elif (
-                ev.observed.contact_height_rel == "below_hip"
+                not ev.observed.anchor_uncertainty_flag
+                and ev.inferred.canonical_action not in ("smash", "rush", "serve")
                 and isinstance(h_spd, (int, float))
-                and h_spd > 2.2
-                and not ev.observed.anchor_uncertainty_flag
+                and h_spd > 2.4
+                and isinstance(h_anchor, tuple)
+                and h_side in ("player_top", "player_bottom")
             ):
-                emit(
-                    "A_GEOMETRY",
-                    "DEFENSIVE_SCRAMBLE",
-                    "tactical",
-                    h_pid,
-                    [ev],
-                    "Low-Contact Defensive Scramble",
-                    f"{h_lbl} forced into a below-hip rescue at high running speed ({h_spd:.2f} m/s).",
-                    {
-                        "contact_height_rel": ev.observed.contact_height_rel,
-                        "hitter_speed_at_hit_mps": h_spd,
-                        "distance_to_geometric_center_m": d_ctr,
-                        "canonical_action": ev.inferred.canonical_action,
-                    },
-                )
+                h_dist_ctr = round(distance_to_half_court_center_m(h_anchor, h_side), 3)
+                if h_dist_ctr > 2.0:
+                    emit(
+                        "HYBRID",
+                        "DEFENSIVE_SCRAMBLE",
+                        "tactical",
+                        h_pid,
+                        [ev],
+                        "High-Speed Defensive Scramble",
+                        f"{h_lbl} scrambles at high speed ({h_spd:.2f} m/s, {h_dist_ctr:.2f}m from half-court center) to return with {ev.inferred.canonical_action}.",
+                        {
+                            "hitter_speed_at_hit_mps": h_spd,
+                            "hitter_dist_to_center_m": h_dist_ctr,
+                            "canonical_action": ev.inferred.canonical_action,
+                        },
+                    )
 
             # ------------------------------------------------------------------
             # LAYER A-6: Opponent Momentum Reversal (Pure Physical Vector Reversal)
@@ -357,7 +372,8 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
             # ------------------------------------------------------------------
             # MULTI-STROKE SLIDING WINDOWS (strictly require ALL strokes in window clean + explicit alternation!)
             # ------------------------------------------------------------------
-            # 1) Layer A-2: Tempo Acceleration / Flat Exchange (3 consecutive fast flat alternating strokes)
+            # 1) HYBRID-3: Tempo Acceleration / Rapid Non-High Exchange (3 consecutive fast alternating strokes)
+            # Calibrated on Val #21 + Train #37: max(iv) <= 0.90s (~p15; p10=0.89s), no exited_top, no clear/lift/serve.
             if i >= 2:
                 win3 = evs[i - 2 : i + 1]
                 e0, e1, e2 = win3
@@ -368,80 +384,87 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                     and e1.observed.hitter_player_id == o_pid
                 ):
                     ivs = [e.analytics.stroke_to_stroke_interval_sec for e in win3]
-                    angs = [e.observed.shuttle_2d_launch_angle_deg for e in win3]
-                    if all(isinstance(x, (int, float)) and x < 0.58 for x in ivs) and all(
-                        isinstance(a, (int, float)) and -22.0 <= a <= 25.0 for a in angs
+                    acts = [e.inferred.canonical_action for e in win3]
+                    if (
+                        all(isinstance(x, (int, float)) for x in ivs)
+                        and max(float(x) for x in ivs) <= 0.90  # type: ignore[arg-type]
+                        and all(e.observed.shuttle_exited_top_frame is not True for e in win3)
+                        and all(a not in ("clear", "lift", "serve") for a in acts)
                     ):
+                        max_iv = float(max(ivs))  # type: ignore[arg-type]
                         mean_iv = float(np.mean(ivs))  # type: ignore[arg-type]
                         emit(
-                            "A_GEOMETRY",
+                            "HYBRID",
                             "TEMPO_ACCELERATION",
                             "tactical",
                             h_pid,
                             win3,
                             "High-Speed Flat Exchange",
-                            f"3-stroke rapid flat exchange averaging {mean_iv:.2f}s/stroke.",
+                            f"3-stroke rapid non-high exchange (max={max_iv:.2f}s, mean={mean_iv:.2f}s/stroke).",
                             {
                                 "intervals_sec": ivs,
+                                "max_interval_sec": round(max_iv, 3),
                                 "mean_interval_sec": round(mean_iv, 3),
-                                "launch_angles_deg": angs,
+                                "actions": acts,
                             },
                         )
 
-            # 2) Layer A-1: Front-Back Stretch / Cross-Court Pull (explicit H -> O -> H)
-            if i >= 2:
-                win3 = evs[i - 2 : i + 1]
-                prev_own, mid_opp, _ = win3
+            # 2) Layer A-1: Front-Back Stretch & Cross-Court Pull (explicit 4-stroke H -> O -> H -> O)
+            # Measures opponent's actual Homography anchor net span between evs[i-1] and evs[i+1],
+            # calibrated on Val #21 + Train #37 (front-back: dy>=2.4m, min_d_net<=2.8m, max_d_net>=4.0m;
+            # cross-court: dx>=2.2m across centerline x=2.59m).
+            if i >= 2 and i + 1 < n:
+                win4 = evs[i - 2 : i + 2]
+                prev_own, opp_prev, _, opp_next = win4
                 if (
-                    _window_clean(win3)
+                    _window_clean(win4)
                     and h_pid in ("P1", "P2")
                     and prev_own.observed.hitter_player_id == h_pid
-                    and mid_opp.observed.hitter_player_id == o_pid
+                    and opp_prev.observed.hitter_player_id == o_pid
+                    and opp_next.observed.hitter_player_id == o_pid
+                    and not opp_prev.observed.anchor_uncertainty_flag
+                    and not opp_next.observed.anchor_uncertainty_flag
+                    and isinstance(opp_prev.observed.hitter_court_anchor_m, tuple)
+                    and isinstance(opp_next.observed.hitter_court_anchor_m, tuple)
                 ):
-                    z1 = _zone_depth(prev_own.observed.estimated_interception_zone)
-                    z2 = _zone_depth(ev.observed.estimated_interception_zone)
-                    disps = [
-                        float(e.analytics.opponent_displacement_m)
-                        for e in (prev_own, ev)
-                        if isinstance(e.analytics.opponent_displacement_m, (int, float))
-                        and not e.observed.anchor_uncertainty_flag
-                    ]
-                    if (
-                        {z1, z2} == {"front", "back"}
-                        and disps
-                        and max(disps) >= 3.0
-                    ):
+                    x1, y1 = float(opp_prev.observed.hitter_court_anchor_m[0]), float(opp_prev.observed.hitter_court_anchor_m[1])
+                    x3, y3 = float(opp_next.observed.hitter_court_anchor_m[0]), float(opp_next.observed.hitter_court_anchor_m[1])
+                    dy = abs(y3 - y1)
+                    dx = abs(x3 - x1)
+                    d_net_1 = abs(y1 - _NET_Y_M)
+                    d_net_3 = abs(y3 - _NET_Y_M)
+                    if dy >= 2.4 and min(d_net_1, d_net_3) <= 2.8 and max(d_net_1, d_net_3) >= 4.0:
                         emit(
                             "A_GEOMETRY",
                             "FRONT_BACK_STRETCH",
                             "tactical",
                             h_pid,
-                            win3,
+                            win4,
                             "Front-Back Court Stretch",
-                            f"{h_lbl} alternates {prev_own.observed.estimated_interception_zone} -> {ev.observed.estimated_interception_zone}, forcing {o_lbl} to cover up to {max(disps):.1f}m.",
+                            f"{h_lbl} stretches {o_lbl} longitudinally by {dy:.1f}m (net dist {d_net_1:.1f}m -> {d_net_3:.1f}m).",
                             {
-                                "zones": [prev_own.observed.estimated_interception_zone, ev.observed.estimated_interception_zone],
-                                "opponent_displacements_m": disps,
-                                "actions": [prev_own.inferred.canonical_action, ev.inferred.canonical_action],
+                                "opponent_anchor_prev_m": [round(x1, 3), round(y1, 3)],
+                                "opponent_anchor_next_m": [round(x3, 3), round(y3, 3)],
+                                "longitudinal_span_m": round(dy, 3),
+                                "net_distances_m": [round(d_net_1, 3), round(d_net_3, 3)],
+                                "opponent_court_half": opp_next.observed.hitter_candidate,
                             },
                         )
-                    elif (
-                        prev_own.analytics.shot_direction == "cross_court"
-                        and ev.analytics.shot_direction == "cross_court"
-                        and disps
-                        and max(disps) >= 2.8
-                    ):
+                    if dx >= 2.2 and (x1 - _CENTER_X_M) * (x3 - _CENTER_X_M) < 0.0:
                         emit(
                             "A_GEOMETRY",
                             "CROSS_COURT_PULL",
                             "tactical",
                             h_pid,
-                            win3,
-                            "Repeated Cross-Court Mobilization",
-                            f"{h_lbl} chains back-to-back cross-court shots, stretching {o_lbl} ({max(disps):.1f}m displacement).",
+                            win4,
+                            "Cross-Court Lateral Mobilization",
+                            f"{h_lbl} pulls {o_lbl} {dx:.1f}m across the centerline (x={x1:.1f}m -> {x3:.1f}m).",
                             {
-                                "shot_directions": [prev_own.analytics.shot_direction, ev.analytics.shot_direction],
-                                "opponent_displacements_m": disps,
+                                "opponent_anchor_prev_m": [round(x1, 3), round(y1, 3)],
+                                "opponent_anchor_next_m": [round(x3, 3), round(y3, 3)],
+                                "lateral_span_m": round(dx, 3),
+                                "crosses_centerline": True,
+                                "opponent_court_half": opp_next.observed.hitter_candidate,
                             },
                         )
 

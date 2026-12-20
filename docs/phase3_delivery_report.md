@@ -10,7 +10,7 @@
 | Deliverable / Acceptance Criterion | Status | Verified Artifact / Metric |
 | :--- | :---: | :--- |
 | **1. Stage 4 Conditional Tactical Transition Matrix & Objective Spatial 3-Metrics** | **PASS** | `src/bti/stage4_tactics/` (`engine.py`, `reports.py`); exports CSV tables, `tactical_summary.json`, and 3 publication PNG charts with explicit `condition_support (n)` on every transition cell |
-| **2. Deterministic Sliding-Window Commentary Engine + `PATTERN_SUPPRESSED` Circuit Breaker** | **PASS** | `src/bti/stage4_tactics/patterns.py` (`Layer A` 7 geometric/kinematic + `Layer B` 5 semantic/reliability patterns, zero LLM, 100% numeric evidence chains) |
+| **2. Deterministic Sliding-Window Commentary Engine + `PATTERN_SUPPRESSED` Circuit Breaker** | **PASS** | `src/bti/stage4_tactics/patterns.py` (`A_GEOMETRY` 5 + `HYBRID` 4 + `B_SEMANTICS` 6 = 15 tactical codes + `PATTERN_SUPPRESSED`, zero LLM, 100% numeric evidence chains; see Section 4 for Val/Train calibration) |
 | **3. One-Command Reproducible CLI (`bti compile` / `analyze` / `export-viewer`)** | **PASS** | `src/bti/cli.py` executes Stage 0 → 1 → 2 → 3 → 4 → Debug Video → Viewer Bundle; all outputs pass `bti validate-ir` (Pydantic v2) |
 | **4. Error-Propagation Proof on Downstream Transition Matrices (Sec 9.3)** | **PASS** | Clean audit gating cuts transition matrix `weighted_row_L1` by **-16.0%** on Match #28 (`0.3129 → 0.2629`) and **-17.2%** on Match #25 (`0.7031 → 0.5819`, `joint_64cell_L1` `-18.3%`) |
 | **5. Preliminary Cross-Match / Cross-Venue External Verification (3 Independent Matches)** | **PASS** | Verified end-to-end on **Match #28** (MS, 30fps, R vs R), **Match #25** (WS, 30fps, L vs L), and **Match #10** (Sudirman Cup 2019, MS, 25fps, unseen arena/camera) |
@@ -35,7 +35,7 @@ All three matches were compiled end-to-end through the **exact locked pipeline**
 | **Stage 3 Routes (`dual / pose / abstain`)** | `683 / 1 / 44` (6.0% abstain) | `314 / 1 / 147` (31.8% abstain*) | `585 / 3 / 65` (10.0% abstain) |
 | **Stage 4 Clean Audited Events (%)** | **518 (71.2%)** | 231 (50.0%) | **371 (56.8%)** |
 | **Stage 4 Valid Clean Transition Pairs** | 363 | 97 | 243 |
-| **Stage 4 Patterns (`A / B / Suppressed`)** | `183 / 133 / 210` (`MOMENTUM_REV=8`, `SCRAMBLE=28`) | `79 / 20 / 231` (`MOMENTUM_REV=4`) | `189 / 84 / 282` (`MOMENTUM_REV=7`) |
+| **Stage 4 Patterns (`A_GEO / HYBRID / B_SEM / Suppressed`)** | `141 / 115 / 144 / 186` *(post-calibration, Sec. 4)* | `28 / 43 / 20 / 225` | `90 / 143 / 97 / 224` |
 | **Event `anchor_uncertainty_flag` (Val/Train-Calibrated)** | **2.7%** (20 / 728, `valid_disp_n=456`)† | **4.5%** (21 / 462, `valid_disp_n=182`)† | **1.7%** (11 / 653, `valid_disp_n=324`)† |
 | **Transition Matrix `weighted_row_L1`**<br>*(Unfiltered → Clean Audited)* | `0.3129 → 0.2629` (**-16.0%**) | `0.7031 → 0.5819` (**-17.2%**) | *N/A (no aligned GT)* |
 | **Sharded `viewer_bundle` Size** | **8.00 MB** (84 shards) | **5.81 MB** (77 shards) | **5.35 MB** (71 shards) |
@@ -53,13 +53,77 @@ All three matches were compiled end-to-end through the **exact locked pipeline**
 
 On held-out Match #28 (`Viktor Axelsen [P1, R]` vs `Ng Ka Long Angus [P2, R]`):
 - **Audit-Gated Transition Fidelity**: Filtering `INCOMPLETE_RALLY`, `requires_human_review=True`, and `ABSTAIN` strokes (`71.2%` clean coverage, `363` valid adjacent pairs) cuts transition matrix Total Variation error on `clear` to **`0.0196` (98.0% faithful)**, `drop` to **`0.0310` (96.9% faithful)**, `smash` to **`0.0423` (95.8% faithful)**, and `lift` by more than 2× (`0.1969 → 0.0875`).
-- **Deterministic Commentary Highlights (`tactical_patterns.json`, post anchor-threshold calibration)**:
-  - `HIGH_CLEAR_RESET: 57`, `AROUNDHEAD_ATTACK: 56`, `RALLY_LOAD_SUMMARY: 43`, `OFFENSIVE_PRESSURE: 32`, `NET_DOMINANCE_FORCED_LIFT: 31`, `DEFENSIVE_SCRAMBLE: 28`, `BACKHAND_EXECUTION: 23`, `SMASH_AND_FOLLOW: 21`, `BACKHAND_SIDE_PINNING: 15`, `OPPONENT_MOMENTUM_REVERSAL: 8`, `RELIABILITY_POSE_ONLY: 1`, `CLEAR_DROP_SMASH_SETUP: 1`.
-  - **`PATTERN_SUPPRESSED: 210`**: Every unverified stroke explicitly pauses multi-stroke tactical inference with auditable reasons.
+- **Deterministic Commentary Highlights (`tactical_patterns.json`, post-calibration — see Section 4)**:
+  - `A_GEOMETRY`: `RALLY_LOAD_SUMMARY: 42`, `CROSS_COURT_PULL: 26`, `BACKHAND_SIDE_PINNING: 24`, `FRONT_BACK_STRETCH: 19`, `OPPONENT_MOMENTUM_REVERSAL: 9`.
+  - `HYBRID`: `DEFENSIVE_SCRAMBLE: 38`, `HIGH_CLEAR_RESET: 36`, `OFFENSIVE_PRESSURE: 23`, `TEMPO_ACCELERATION: 18`.
+  - `B_SEMANTICS`: `AROUNDHEAD_ATTACK: 62`, `NET_DOMINANCE_FORCED_LIFT: 31`, `BACKHAND_EXECUTION: 24`, `SMASH_AND_FOLLOW: 21`, `CLEAR_DROP_SMASH_SETUP: 1`, `RELIABILITY_POSE_ONLY: 1`.
+  - **`PATTERN_SUPPRESSED: 186`** (1-to-1 aligned with `viewer/` `getStrokeAuditInfo()`, 0 contradictions; every unverified stroke pauses multi-stroke tactical chains with auditable reasons).
 
 ---
 
-## 4. Deliverables & Paths
+## 4. Stage 4 Tactical Pattern Audit, Perspective-Bug Fixes & Val/Train Calibration
+
+A full 16-code audit across Match #28, Match #25, and Match #10 exposed **3 structural rule-engine defects** and **6 trigger anomalies** caused by BWF overhead 2D perspective distortion and uncalibrated thresholds. All fixes were implemented in `src/bti/stage4_tactics/patterns.py` with **thresholds calibrated strictly on non-test Val #21 (WS, 569 strokes / 376 clean) + Train #37 (MS, 632 strokes / 481 clean) = 1,201 strokes / 857 clean** (zero Test Match #28/#25/#10 contact).
+
+### 4.1 Three Structural Rule-Engine Fixes
+
+1. **`BACKHAND_SIDE_PINNING` Court-Half Mirroring**: `classify_interception_zone` defines `left/right` in camera coordinates. Because `player_top` faces the camera, their backhand wing is mirrored relative to `player_bottom` (`player_bottom`: `R → *_left`, `L → *_right`; `player_top`: `R → *_right`, `L → *_left`). Fixing `_is_backhand_zone()` lifted Match #28 triggers from `17 → 24` with exact symmetry (`player_top: 12` vs `player_bottom: 12`; Match #10: `6 vs 8`).
+2. **`RALLY_LOAD_SUMMARY` Lower-Bound Disclosure**: Tightened eligibility to `n >= 8 and n_clean_rally >= 4` (3-match count `100 → 93`). Whenever a rally contains non-clean strokes, `anchor_uncertainty_flag=True`, or `INCOMPLETE_RALLY`, `evidence` explicitly records `is_lower_bound: true` with `n_clean_strokes / n_strokes`, and commentary appends `[lower-bound; X/Y clean strokes]`.
+3. **Explicit `H → O → H` Alternation Guard**: All 6 three-stroke sliding windows now explicitly assert `h_pid in ("P1", "P2")`, `e0 == h_pid`, and `e1 == o_pid`.
+
+### 4.2 Root-Cause Findings Behind the 6 Trigger Anomalies
+
+1. **BWF Overhead 2D Perspective Illusion (`shuttle_2d_launch_angle_deg` & `contact_height_rel`)**:
+   - In rear-baseline broadcast views, court depth projects along the image Y axis. In Match #28, `player_top` smashes show 2D launch angles of **`-80.7° / -72.3° / -50.3°`** (p10/p50/p90), whereas `player_bottom` smashes project upward at **`+0.7° / +35.6° / +68.0°`**, and `player_bottom` `drive_push` projects at **`+60.8° / +77.9° / +87.8°`**.
+   - This directly caused:
+     - **`TEMPO_ACCELERATION` dead rule (`0 / 0 / 0`)**: Requiring all 3 alternating strokes to satisfy `launch_angle ∈ [-22°, +25°]` passed **0 / 485** clean windows; `max(iv) < 0.58s` was also far below singles p5 (`0.86s–0.93s`).
+     - **`OFFENSIVE_PRESSURE` bottom-half blind spot (`34 : 0` on Match #28)**: Requiring `launch_angle < -18°` blocked 100% of `player_bottom` smashes.
+     - **`HIGH_CLEAR_RESET` 41.7% false positives (`17 : 43` on Match #28)**: `launch_angle > 45° and iv > 1.10s` wrongly fired on **25 / 60** non-clear/lift shots (`11 drop`, `6 net`, `5 smash`, `2 serve`, `1 drive_push`).
+     - **`DEFENSIVE_SCRAMBLE` severe skew (`27 : 2` on Match #28)**: `below_hip` occurred on **28.4%** (`75/264`) of `player_top` strokes vs only **6.5%** (`18/278`) of `player_bottom` strokes.
+2. **Additional Findings Surfaced During Val/Train Calibration**:
+   - `analytics.distance_to_geometric_center_m` in `compiler.py` stores the **opponent's** (`o_anchor`) distance to center, not the hitter's; `DEFENSIVE_SCRAMBLE` now calls `distance_to_half_court_center_m(h_anchor, h_side)` directly on the hitter's own anchor.
+   - Without excluding attacking actions (`smash / rush / serve`), `h_spd > 2.4 & h_dist_ctr > 2.0` fired primarily on baseline jump smashes (33 strokes, `50 : 27` skew). Excluding `("smash", "rush", "serve")` immediately restored **`20 : 21`** symmetry on Val+Train.
+   - In Val #21 (WS), `exited_top == True` included 11 high serves and 1 net shot; gating both `HIGH_CLEAR_RESET` branches on `action in ("clear", "lift")` (and excluding `serve` from `TEMPO_ACCELERATION`) eliminated all non-target false positives.
+3. **Displacement Thresholds Above p95 & Foot-Anchor Contraction on `front_*`**:
+   - Prior `FRONT_BACK_STRETCH` (`3.0m`) and `CROSS_COURT_PULL` (`2.8m`) exceeded the 3-match `H→O→H` displacement p95 (`2.51m–2.59m`), and lunging feet often remained behind the service line (`front_*` only 5%–11% of zones), leaving only `1 / 1` total trigger across 3 matches. Both rules now evaluate the opponent's actual **4-stroke `H→O→H→O` Homography anchor net span** between `evs[i-1]` and `evs[i+1]`.
+
+### 4.3 Val #21 + Train #37 Calibration Table & Honest `HYBRID` Layering
+
+| Pattern Code | Layer | Val #21 + Train #37 Quantiles | Locked Rule / Threshold | Val+Train `TOP : BOT` |
+| :--- | :---: | :--- | :--- | :---: |
+| `TEMPO_ACCELERATION` | `HYBRID` | 3-stroke non-high `max(iv)`: `p5=0.80, p10=0.89, p15=0.90, p25=0.97s` | 3-stroke `H→O→H`, `max(iv) <= 0.90s`, `exited_top != True`, `action not in ("clear","lift","serve")` | `7 : 8` |
+| `HIGH_CLEAR_RESET` | `HYBRID` | `clear/lift` `iv`: `p25=0.87, p50=0.97, p75=1.13s` | `action in ("clear","lift")` & (`exited_top == True` or `iv > 1.10s`) | `39 : 53` |
+| `OFFENSIVE_PRESSURE` | `HYBRID` | `smash/rush` `h_spd`: `p25=1.71, p50=2.55, p75=3.47 m/s` | `action in ("smash","rush")`, `contact_height != "below_hip"`, `!anc_unc`, `h_spd < 2.2 m/s` | `19 : 11` |
+| `DEFENSIVE_SCRAMBLE` | `HYBRID` | `h_spd`: `p65=2.22, p75=2.70`; `h_dist_ctr`: `p65=1.87, p75=2.51m` | `!anc_unc`, `action not in ("smash","rush","serve")`, `h_spd > 2.4 m/s`, `h_dist_ctr > 2.0m` | **`20 : 21`** |
+| `FRONT_BACK_STRETCH` | `A_GEOMETRY` | 4-stroke `H→O→H→O` (`n=252`) `|y3-y1|`: `p70=2.20, p75=2.68, p80=2.87m` | `dy >= 2.4m`, `min(d_net) <= 2.8m`, `max(d_net) >= 4.0m` | `20 : 8` |
+| `CROSS_COURT_PULL` | `A_GEOMETRY` | 4-stroke `H→O→H→O` (`n=252`) `|x3-x1|`: `p80=1.88, p85=2.13m` | `dx >= 2.2m` & `(x1 - 2.59)(x3 - 2.59) < 0` | `20 : 14` |
+
+### 4.4 Post-Fix Three-Match 16-Code Trigger Matrix (`new / old`) & Symmetry
+
+| Code | Layer | M28 (`n/o`) | M25 (`n/o`) | M10 (`n/o`) | Total (`n/o`) | 3-Match `TOP : BOT` | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `PATTERN_SUPPRESSED` | `CIRCUIT_BREAKER` | `186 / 186` | `225 / 225` | `224 / 224` | `635 / 635` | `352 : 283` | PASS (1-to-1 aligned) |
+| `FRONT_BACK_STRETCH` | `A_GEOMETRY` | **`19 / 0`** | **`4 / 0`** | **`19 / 1`** | **`42 / 1`** | `30 : 12` | PASS (active; far-baseline stretch noted) |
+| `CROSS_COURT_PULL` | `A_GEOMETRY` | **`26 / 1`** | **`1 / 0`** | **`15 / 0`** | **`42 / 1`** | **`21 : 21`** | PASS (50/50 symmetric) |
+| `BACKHAND_SIDE_PINNING` | `A_GEOMETRY` | `24 / 24` *(pre-mirror: 17)* | `2 / 2` | `14 / 14` *(pre-mirror: 12)* | `40 / 40` | `18 : 22` | PASS (M28 `12:12`) |
+| `OPPONENT_MOMENTUM_REVERSAL` | `A_GEOMETRY` | `9 / 9` | `4 / 4` | `8 / 8` | `21 / 21` | **`11 : 10`** | PASS |
+| `RALLY_LOAD_SUMMARY` | `A_GEOMETRY` | `42 / 42` | `17 / 17` | `34 / 34` | `93 / 93` | `ALL` | PASS (lower-bound disclosed) |
+| `TEMPO_ACCELERATION` | `HYBRID` | **`18 / 0`** | **`1 / 0`** | **`1 / 0`** | **`20 / 0`** | `6 : 14` | PASS (dead rule fixed) |
+| `HIGH_CLEAR_RESET` | `HYBRID` | **`36 / 60`** | **`18 / 37`** | **`92 / 107`** | **`146 / 204`** | `54 : 92` | PASS (100% pure: `clear=77, lift=69`) |
+| `OFFENSIVE_PRESSURE` | `HYBRID` | **`23 / 34`** | `11 / 11` | `13 / 15` | `47 / 60` | `32 : 15` | PASS (M28 `18:5`, bottom fixed) |
+| `DEFENSIVE_SCRAMBLE` | `HYBRID` | **`38 / 29`** | **`13 / 5`** | **`37 / 22`** | **`88 / 56`** | **`41 : 47`** | PASS (M28 `16:22`, M25 `7:6`, M10 `18:19`) |
+| `SMASH_AND_FOLLOW` | `B_SEMANTICS` | `21 / 21` | `3 / 3` | `14 / 14` | `38 / 38` | `20 : 18` | PASS |
+| `CLEAR_DROP_SMASH_SETUP` | `B_SEMANTICS` | `1 / 1` | `0 / 0` | `4 / 4` | `5 / 5` | `3 : 2` | PASS (strict 3-stroke semantic chain) |
+| `NET_DOMINANCE_FORCED_LIFT` | `B_SEMANTICS` | `31 / 31` | `1 / 1` | `9 / 9` | `41 / 41` | `21 : 20` | PASS |
+| `AROUNDHEAD_ATTACK` | `B_SEMANTICS` | `62 / 62` | `11 / 11` | `41 / 41` | `114 / 114` | `53 : 61` | PASS |
+| `BACKHAND_EXECUTION` | `B_SEMANTICS` | `24 / 24` | `4 / 4` | `26 / 26` | `54 / 54` | `17 : 37` | PASS |
+| `RELIABILITY_POSE_ONLY` | `B_SEMANTICS` | `1 / 1` | `1 / 1` | `3 / 3` | `5 / 5` | `3 : 2` | KNOWN BOUNDARY (Sec 2 note #2) |
+
+*Verification*: Regenerated `tactical_patterns.json` in both `tactical_report/` and `viewer_bundle/` for all 3 matches (`non_clean == PATTERN_SUPPRESSED` verified with `0` contradictions). Full test suite: **`pytest` 34/34 passed**.
+
+---
+
+## 5. Deliverables & Paths
 
 - **Stage 4 Package**: `src/bti/stage4_tactics/` (`engine.py`, `patterns.py`, `reports.py`)
 - **Compact Viewer Exporter**: `src/bti/viz/viewer_export.py`

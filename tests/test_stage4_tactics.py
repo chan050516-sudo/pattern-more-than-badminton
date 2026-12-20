@@ -48,11 +48,14 @@ def _mk_ev(
     v_post: tuple[float, float] = (-1.8, 0.2),
     aroundhead: bool | str = False,
     route: str = "dual_stream",
+    h_anchor: tuple[float, float] | None = None,
+    exited_top: bool = False,
 ) -> StrokeEvent:
     hf = rally_id * 1000 + stroke_idx * 20
     probs = {k: 0.02 for k in ("serve", "clear", "smash", "drop", "drive_push", "lift", "net", "rush")}
     if action in probs:
         probs[action] = 0.86
+    default_h_anchor = (2.5, 10.0 if pid == "P1" else 3.0)
     return StrokeEvent(
         rally_id=rally_id,
         rally_status=rally_status,  # type: ignore[arg-type]
@@ -67,7 +70,7 @@ def _mk_ev(
         observed=ObservedFacts(
             hitter_candidate="player_bottom" if pid == "P1" else "player_top",
             hitter_player_id=pid,  # type: ignore[arg-type]
-            hitter_court_anchor_m=(2.5, 10.0 if pid == "P1" else 3.0),
+            hitter_court_anchor_m=h_anchor if h_anchor is not None else default_h_anchor,
             opponent_court_anchor_m=(2.5, 3.0 if pid == "P1" else 10.0),
             anchor_uncertainty_flag=False,
             shuttle_state_at_hit="OBSERVED" if status == "ACCEPTED" else "UNKNOWN",
@@ -76,7 +79,7 @@ def _mk_ev(
             observed_2d_motion_px_per_frame=18.0,
             contact_height_rel=contact_h,  # type: ignore[arg-type]
             shuttle_2d_launch_angle_deg=launch_ang,
-            shuttle_exited_top_frame=False,
+            shuttle_exited_top_frame=exited_top,
             estimated_interception_zone=zone,  # type: ignore[arg-type]
         ),
         inferred=InferredSemantics(
@@ -167,11 +170,14 @@ def test_pattern_circuit_breaker_and_handedness_aware_backhand_pinning() -> None
     assert _is_backhand_zone("back_left", "L", "player_top") is True
     assert _is_backhand_zone("back_right", "L", "player_top") is False
 
-    # Rally 1: clean Smash-and-Follow + Backhand-Side Pinning against LEFT-handed P2 on player_top (*_left!)
+    # Rally 1: clean Smash-and-Follow + Backhand-Side Pinning + 4-stroke Front-Back & Cross-Court stretch
+    # against LEFT-handed P2 on player_top (net at y=6.7, baseline at y=0.0):
+    # S2 P2 at rear-left (1.0, 1.5 -> d_net=5.2m), S4 P2 at front-right (4.0, 4.5 -> d_net=2.2m): dy=3.0m, dx=3.0m
     clean_rally = [
-        _mk_ev(1, 1, "P1", "smash", "back_left", disp=3.4, launch_ang=-28.0, aroundhead=True),
-        _mk_ev(1, 2, "P2", "lift", "back_center", disp=2.1, launch_ang=52.0),
-        _mk_ev(1, 3, "P1", "rush", "front_left", disp=3.6, launch_ang=-24.0),
+        _mk_ev(1, 1, "P1", "smash", "back_left", disp=3.4, launch_ang=35.0, aroundhead=True),
+        _mk_ev(1, 2, "P2", "lift", "back_center", disp=2.1, launch_ang=52.0, h_anchor=(1.0, 1.5)),
+        _mk_ev(1, 3, "P1", "rush", "front_left", disp=3.6, launch_ang=28.0),
+        _mk_ev(1, 4, "P2", "net", "front_right", disp=3.2, launch_ang=25.0, h_anchor=(4.0, 4.5)),
     ]
     # Rally 2: identical actions EXCEPT stroke 2 is ABSTAIN -> MUST suppress Smash-and-Follow!
     broken_rally = [
@@ -188,6 +194,8 @@ def test_pattern_circuit_breaker_and_handedness_aware_backhand_pinning() -> None
     assert "SMASH_AND_FOLLOW" in r1_codes
     assert "BACKHAND_SIDE_PINNING" in r1_codes  # *_left is backhand for L-handed P2 on player_top!
     assert "FRONT_BACK_STRETCH" in r1_codes
+    assert "CROSS_COURT_PULL" in r1_codes
+    assert "OFFENSIVE_PRESSURE" in r1_codes  # P1 on player_bottom with +35 deg launch STILL triggers!
     assert "OPPONENT_MOMENTUM_REVERSAL" in r1_codes
     assert "AROUNDHEAD_ATTACK" in r1_codes
 
@@ -195,6 +203,35 @@ def test_pattern_circuit_breaker_and_handedness_aware_backhand_pinning() -> None
     assert "PATTERN_SUPPRESSED" in r2_codes
     assert "SMASH_AND_FOLLOW" not in r2_codes
     assert "BACKHAND_SIDE_PINNING" not in r2_codes
+
+
+def test_perspective_symmetric_hybrid_rules_and_no_bottom_false_positives() -> None:
+    evs = [
+        # Fast 3-stroke non-high exchange with realistic broadcast 2D angles (+78, -68, +75) -> TEMPO_ACCELERATION (HYBRID)
+        _mk_ev(1, 1, "P1", "drive_push", "mid_center", interval=0.72, launch_ang=78.0),
+        _mk_ev(1, 2, "P2", "drive_push", "mid_center", interval=0.76, launch_ang=-68.0),
+        _mk_ev(1, 3, "P1", "net", "front_center", interval=0.80, launch_ang=75.0),
+        # Bottom-half drop with +75 deg launch & 1.4s interval -> MUST NOT trigger HIGH_CLEAR_RESET!
+        _mk_ev(1, 4, "P1", "drop", "front_center", interval=1.40, launch_ang=75.0, exited_top=False),
+        # Clear with 1.25s interval -> MUST trigger HIGH_CLEAR_RESET (HYBRID)
+        _mk_ev(1, 5, "P2", "clear", "back_center", interval=1.25, launch_ang=65.0),
+        # Bottom-half defensive scramble using hitter's OWN anchor (0.6, 12.6 -> dist_ctr=3.23m > 2.0) & speed=2.8 > 2.4
+        _mk_ev(1, 6, "P1", "lift", "back_center", h_speed=2.8, h_anchor=(0.6, 12.6), contact_h="above_shoulder"),
+        # Corner smash at high speed -> MUST NOT trigger DEFENSIVE_SCRAMBLE
+        _mk_ev(1, 7, "P2", "smash", "back_left", h_speed=2.9, h_anchor=(0.6, 1.0)),
+    ]
+    doc = _mk_doc(evs)
+    pat_doc = extract_tactical_patterns(doc)
+    pats = pat_doc["patterns"]
+
+    tempo = [p for p in pats if p["code"] == "TEMPO_ACCELERATION"]
+    assert len(tempo) == 1 and tempo[0]["layer"] == "HYBRID"
+
+    hcr = [p for p in pats if p["code"] == "HIGH_CLEAR_RESET"]
+    assert len(hcr) == 1 and hcr[0]["stroke_indices"] == [5] and hcr[0]["layer"] == "HYBRID"
+
+    scr = [p for p in pats if p["code"] == "DEFENSIVE_SCRAMBLE"]
+    assert len(scr) == 1 and scr[0]["stroke_indices"] == [6] and scr[0]["layer"] == "HYBRID"
 
 
 def test_rally_load_lower_bound_disclosure_and_alternation_guard() -> None:

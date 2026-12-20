@@ -20,6 +20,7 @@ from bti.stage25_scoreboard import (
     FrameScoreReading,
     RallyWindowInput,
     WindowScoreObservation,
+    align_hitter_ids_with_serve_rule,
     build_mid_rally_fallback_timestamps,
     build_rally_sample_plans,
     parse_score_cell_text,
@@ -437,3 +438,35 @@ def test_dual_segment_gap_sampling_and_lazy_mid_rally_fallback() -> None:
     fb = build_mid_rally_fallback_timestamps(plans[0])
     assert 2 <= len(fb) <= 3
     assert all(11.8 <= t <= 17.7 for t in fb)
+
+
+def test_align_hitter_ids_with_serve_rule_fixes_global_inversion() -> None:
+    meta = PipelineMetadata(
+        schema_version="3.1.1",
+        match_id="test_serve_align",
+        time_base="1/15360",
+        court_dimensions_m=(5.18, 13.40),
+        players={"P1": PlayerInfo(name="Marin"), "P2": PlayerInfo(name="Katethong")},
+        models=ModelVersions(pose="yolo", shuttle="tnv3", stroke_classifier="dual_bigru"),
+        homography_calibration_version="v1",
+    )
+    # 6 consecutive rallies where winner is P1, P1, P2, P1, P2, P1,
+    # but Stage 1 inverted hitter_player_id so next rally's server is ALWAYS the opposite ID!
+    winners = ["P1", "P1", "P2", "P1", "P2", "P1"]
+    evs: list[StrokeEvent] = []
+    for idx, w in enumerate(winners, start=1):
+        # Inverted server for rally `idx`: opposite of previous rally's winner
+        prev_w = winners[idx - 2] if idx >= 2 else "P1"
+        inv_srv = "P2" if prev_w == "P1" else "P1"
+        evs.append(_mk_scored_ev(idx, 1, inv_srv, "serve", sb={"P1": idx, "P2": 0}, sa={"P1": idx + 1, "P2": 0}, winner=w))
+
+    doc = TacticalIRDocument(pipeline_metadata=meta, events=evs)
+    res = align_hitter_ids_with_serve_rule(doc)
+    assert res["serve_pairs_checked"] == 5
+    assert res["agreement_before"] == 0.0
+    assert res["agreement_after"] == 1.0
+    assert res["hitter_pid_swapped"] is True
+    # Running a second time is a no-op (already aligned!)
+    res2 = align_hitter_ids_with_serve_rule(doc)
+    assert res2["hitter_pid_swapped"] is False
+    assert res2["agreement_before"] == 1.0

@@ -26,6 +26,64 @@ from bti.stage25_scoreboard.roi import (
 )
 
 
+def align_hitter_ids_with_serve_rule(ir_doc: TacticalIRDocument) -> dict[str, Any]:
+    """Cross-check observed `hitter_player_id` against scoreboard `rally_winner` via BWF serve rule.
+
+    In badminton, the winner of rally `k-1` ALWAYS serves rally `k`. Because Stage 1 defaults
+    `initial_top_player_id='P1'` without knowing who started Set 1 on the top vs bottom court half,
+    `hitter_player_id` can be globally inverted relative to `pipeline_metadata.players` and
+    scoreboard `rally_winner`. When >=5 consecutive clean-serve rally pairs show >=80% inversion,
+    deterministically swaps `hitter_player_id` (`P1 <-> P2`) across all events and logs the audit.
+    """
+    by_rally: dict[int, list[Any]] = defaultdict(list)
+    for ev in ir_doc.events:
+        by_rally[ev.rally_id].append(ev)
+
+    rids = sorted(by_rally.keys())
+    n_match = 0
+    n_inv = 0
+    for r_prev, r_cur in zip(rids[:-1], rids[1:]):
+        e_p = sorted(by_rally[r_prev], key=lambda e: e.stroke_index)[0]
+        e_c = sorted(by_rally[r_cur], key=lambda e: e.stroke_index)[0]
+        rc_p = e_p.rally_context
+        rc_c = e_c.rally_context
+        if rc_p is None or rc_c is None:
+            continue
+        if rc_p.game_number != rc_c.game_number:
+            continue
+        w = rc_p.rally_winner
+        srv_pid = e_c.observed.hitter_player_id
+        if (
+            w in ("P1", "P2")
+            and srv_pid in ("P1", "P2")
+            and e_c.inferred.canonical_action == "serve"
+            and e_c.inferred.inference_status == "ACCEPTED"
+        ):
+            if w == srv_pid:
+                n_match += 1
+            else:
+                n_inv += 1
+
+    n_total = n_match + n_inv
+    swapped = False
+    if n_total >= 5 and (n_inv / n_total) >= 0.80:
+        for ev in ir_doc.events:
+            if ev.observed.hitter_player_id == "P1":
+                ev.observed.hitter_player_id = "P2"
+            elif ev.observed.hitter_player_id == "P2":
+                ev.observed.hitter_player_id = "P1"
+        swapped = True
+
+    agree_before = round(n_match / n_total, 4) if n_total > 0 else None
+    agree_after = round((n_inv if swapped else n_match) / n_total, 4) if n_total > 0 else None
+    return {
+        "serve_pairs_checked": n_total,
+        "agreement_before": agree_before,
+        "agreement_after": agree_after,
+        "hitter_pid_swapped": swapped,
+    }
+
+
 def enrich_ir_with_scoreboard(
     ir_doc: TacticalIRDocument,
     video_path: str | Path,
@@ -198,6 +256,7 @@ def enrich_ir_with_scoreboard(
             )
 
     total_r = len(plans)
+    serve_align = align_hitter_ids_with_serve_rule(enriched)
     audit = {
         "status": "ENRICHED",
         "ocr_engine": reader.engine_name,
@@ -206,6 +265,7 @@ def enrich_ir_with_scoreboard(
         "sampled_frames": len(readings_by_ms),
         "ocr_stats": reader.stats,
         "identity_binding": binding.to_dict(),
+        "serve_winner_alignment": serve_align,
         "total_rallies": total_r,
         "scored_rallies": scored_clean,
         "scored_rally_coverage": round(scored_clean / max(1, total_r), 4),

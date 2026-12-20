@@ -19,10 +19,14 @@ from bti.schemas.tactical_ir import (
     TacticalIRDocument,
 )
 from bti.stage4_tactics import (
+    OutcomeClassificationConfig,
     TacticalFilterConfig,
     analyze_tactical_ir,
+    classify_rally_outcomes,
     export_tactical_report,
     extract_tactical_patterns,
+    is_clutch_point,
+    is_game_point,
 )
 from bti.stage4_tactics.patterns import _is_backhand_zone
 from bti.viz import update_bundles_index
@@ -294,4 +298,96 @@ def test_update_bundles_index_idempotent_multi_match(tmp_path: Path) -> None:
     out2 = update_bundles_index(idx_p, "match28", "MATCH #28 UPDATED", "../m28", m1)
     assert len(out2["matches"]) == 2
     assert any(m["label"] == "MATCH #28 UPDATED" for m in out2["matches"])
+
+
+def test_v3_rally_outcome_classification_gates_directionality_and_tags() -> None:
+    # 1. Parameterized game-point & clutch helpers
+    assert is_game_point((20, 14)) is True
+    assert is_game_point((20, 20)) is False
+    assert is_game_point((21, 20)) is True
+    assert is_game_point((29, 29)) is True
+    assert is_game_point((21, 14)) is False  # already finished
+    assert is_game_point((14, 10), game_to=15, deuce_cap=21) is True
+    assert is_clutch_point((18, 12)) is True
+    assert is_clutch_point((17, 17)) is False
+
+    def _with_score(ev: StrokeEvent, sb: dict[str, int] | None, sa: dict[str, int] | None, w: str, flags: list[str] | None = None) -> StrokeEvent:
+        ev.rally_context = RallyContext(
+            game_number=1,
+            is_rally_ending_stroke=False,
+            score_before=sb,
+            score_after=sa,
+            rally_winner=w,  # type: ignore[arg-type]
+            score_confidence=0.95,
+            score_sync_flags=flags or [],
+        )
+        return ev
+
+    # R1: SERVICE_FAULT (n=1, serve, hitter P1 != winner P2)
+    r1 = [_with_score(_mk_ev(1, 1, "P1", "serve", "mid_center"), {"P1": 0, "P2": 0}, {"P1": 0, "P2": 1}, "P2")]
+    # R2: n=1 server win -> OUTCOME_ABSTAIN (N1_SERVER_WIN_NO_ACE)
+    r2 = [_with_score(_mk_ev(2, 1, "P1", "serve", "mid_center"), {"P1": 0, "P2": 1}, {"P1": 1, "P2": 1}, "P1")]
+    # R3: TERMINAL_WINNER (n=3, smash by winner P1, clutch & game point 20-18)
+    r3 = [
+        _with_score(_mk_ev(3, 1, "P1", "serve", "front_center"), {"P1": 20, "P2": 18}, {"P1": 21, "P2": 18}, "P1"),
+        _with_score(_mk_ev(3, 2, "P2", "lift", "back_center"), {"P1": 20, "P2": 18}, {"P1": 21, "P2": 18}, "P1"),
+        _with_score(_mk_ev(3, 3, "P1", "smash", "mid_right"), {"P1": 20, "P2": 18}, {"P1": 21, "P2": 18}, "P1"),
+    ]
+    # R4: PRESSURED_LOSS via prev smash + loser DEFENSIVE_SCRAMBLE on e_last (primary = PREV_SMASH_OR_RUSH)
+    #     Also tests SCORE_GAP_UNILATERAL_INFERRED compatibility (score_after=None!)
+    r4 = [
+        _with_score(_mk_ev(4, 1, "P2", "serve", "front_center"), {"P1": 5, "P2": 5}, None, "P1", ["SCORE_GAP_UNILATERAL_INFERRED"]),
+        _with_score(_mk_ev(4, 2, "P1", "smash", "back_left"), {"P1": 5, "P2": 5}, None, "P1", ["SCORE_GAP_UNILATERAL_INFERRED"]),
+        _with_score(_mk_ev(4, 3, "P2", "lift", "back_center", h_speed=2.9, h_anchor=(0.5, 1.0)), {"P1": 5, "P2": 5}, None, "P1", ["SCORE_GAP_UNILATERAL_INFERRED"]),
+    ]
+    # R5: PRESSURED_LOSS via NET_DOMINANCE_FORCED_LIFT ending ON e_last (<= boundary fix!)
+    r5 = [
+        _with_score(_mk_ev(5, 1, "P2", "net", "front_center"), {"P1": 6, "P2": 5}, {"P1": 7, "P2": 5}, "P1"),
+        _with_score(_mk_ev(5, 2, "P1", "net", "front_center"), {"P1": 6, "P2": 5}, {"P1": 7, "P2": 5}, "P1"),
+        _with_score(_mk_ev(5, 3, "P2", "lift", "back_center"), {"P1": 6, "P2": 5}, {"P1": 7, "P2": 5}, "P1"),
+    ]
+    # R6: Loser's OWN smash (OFFENSIVE_PRESSURE on e_last by loser P2) MUST NOT be PRESSURED_LOSS -> TERMINAL_LOSS_UNATTRIBUTED!
+    r6 = [
+        _with_score(_mk_ev(6, 1, "P2", "serve", "front_center"), {"P1": 7, "P2": 5}, {"P1": 8, "P2": 5}, "P1"),
+        _with_score(_mk_ev(6, 2, "P1", "clear", "back_center", v_pre=(0.1, 0.0), v_post=(0.1, 0.0)), {"P1": 7, "P2": 5}, {"P1": 8, "P2": 5}, "P1"),
+        _with_score(_mk_ev(6, 3, "P2", "smash", "mid_center", h_speed=1.1, v_pre=(0.1, 0.0), v_post=(0.1, 0.0)), {"P1": 7, "P2": 5}, {"P1": 8, "P2": 5}, "P1"),
+    ]
+    # R7: n=2 loss -> OUTCOME_ABSTAIN (N2_LOSS_CONSERVATIVE_ABSTAIN)
+    r7 = [
+        _with_score(_mk_ev(7, 1, "P1", "serve", "front_center"), {"P1": 8, "P2": 5}, {"P1": 9, "P2": 5}, "P1"),
+        _with_score(_mk_ev(7, 2, "P2", "net", "front_center"), {"P1": 8, "P2": 5}, {"P1": 9, "P2": 5}, "P1"),
+    ]
+    # R8: Winner hits clear -> OUTCOME_ABSTAIN (NON_TERMINAL_WINNER_ACTION)
+    r8 = [
+        _with_score(_mk_ev(8, 1, "P1", "serve", "front_center"), {"P1": 9, "P2": 5}, {"P1": 10, "P2": 5}, "P1"),
+        _with_score(_mk_ev(8, 2, "P2", "lift", "back_center"), {"P1": 9, "P2": 5}, {"P1": 10, "P2": 5}, "P1"),
+        _with_score(_mk_ev(8, 3, "P1", "clear", "back_center"), {"P1": 9, "P2": 5}, {"P1": 10, "P2": 5}, "P1"),
+    ]
+
+    doc = _mk_doc(r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8)
+    pat_doc = extract_tactical_patterns(doc)
+    res = classify_rally_outcomes(doc, pat_doc, config=OutcomeClassificationConfig())
+    by_rid = {r["rally_id"]: r for r in res["rallies"]}
+
+    assert by_rid[1]["outcome_type"] == "SERVICE_FAULT"
+    assert by_rid[2]["outcome_type"] == "OUTCOME_ABSTAIN" and by_rid[2]["abstain_reason"] == "N1_SERVER_WIN_NO_ACE"
+    assert by_rid[3]["outcome_type"] == "TERMINAL_WINNER"
+    assert "CTX_CLUTCH_POINT" in by_rid[3]["fact_tags"] and "CTX_GAME_POINT" in by_rid[3]["fact_tags"]
+    assert "CTX_SHORT_RALLY" in by_rid[3]["fact_tags"]
+    assert by_rid[4]["outcome_type"] == "PRESSURED_LOSS"
+    assert by_rid[4]["primary_attribution"] == "PRESSURED_BY_PREV_SMASH_OR_RUSH"
+    assert "PRESSURED_BY_SCRAMBLE" in by_rid[4]["attribution_tags"]
+    assert by_rid[5]["outcome_type"] == "PRESSURED_LOSS"
+    assert by_rid[5]["primary_attribution"] == "PRESSURED_BY_NET_TRAP"
+    assert "DETECTED_SHORT_RALLY" in by_rid[5]["fact_tags"]  # first stroke was net, not serve!
+    assert by_rid[6]["outcome_type"] == "TERMINAL_LOSS_UNATTRIBUTED"
+    assert by_rid[6]["attribution_tags"] == []
+    assert by_rid[7]["outcome_type"] == "OUTCOME_ABSTAIN" and by_rid[7]["abstain_reason"] == "N2_LOSS_CONSERVATIVE_ABSTAIN"
+    assert by_rid[8]["outcome_type"] == "OUTCOME_ABSTAIN" and by_rid[8]["abstain_reason"] == "NON_TERMINAL_WINNER_ACTION"
+
+    # Mutually exclusive shares sum to 1.0 across classified rallies (5 classified, 3 abstained)
+    assert res["classified_rallies"] == 5
+    assert res["abstained_rallies"] == 3
+    total_share = sum(v["share_of_classified"] for v in res["outcome_distribution"].values())
+    assert abs(total_share - 1.0) < 1e-3
 

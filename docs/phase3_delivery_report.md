@@ -119,11 +119,49 @@ A full 16-code audit across Match #28, Match #25, and Match #10 exposed **3 stru
 | `BACKHAND_EXECUTION` | `B_SEMANTICS` | `24 / 24` | `4 / 4` | `26 / 26` | `54 / 54` | `17 : 37` | PASS |
 | `RELIABILITY_POSE_ONLY` | `B_SEMANTICS` | `1 / 1` | `1 / 1` | `3 / 3` | `5 / 5` | `3 : 2` | KNOWN BOUNDARY (Sec 2 note #2) |
 
-*Verification*: Regenerated `tactical_patterns.json` in both `tactical_report/` and `viewer_bundle/` for all 3 matches (`non_clean == PATTERN_SUPPRESSED` verified with `0` contradictions). Full test suite: **`pytest` 34/34 passed**.
+*Verification*: Regenerated `tactical_patterns.json` in both `tactical_report/` and `viewer_bundle/` for all 3 matches (`non_clean == PATTERN_SUPPRESSED` verified with `0` contradictions).
 
 ---
 
-## 5. Deliverables & Paths
+## 5. Stage 2.5 Broadcast Scoreboard OCR, Serve-Rule Alignment & v3 Rally Outcome Classification
+
+Added non-destructive broadcast scoreboard enrichment (`src/bti/stage25_scoreboard/`, CLI `bti enrich-score`) and pure-IR conservative v3 rally outcome attribution (`src/bti/stage4_tactics/outcomes.py`).
+
+### 5.1 Stage 2.5 Scoreboard Sync & Zero-GT Serve-Winner Identity Alignment
+
+- **OCR & FSM**: CPU-only `rapidocr-onnxruntime` (`rec`-only locked-cell tracking, dual-segment head+tail inter-rally sampling with lazy mid-rally fallback, fuzzy surname/initials binding to `P1/P2`, BWF 21-point / 30-cap FSM with late-game `max >= 19` rollover guard and confirmed unilateral-gap backfill `SCORE_GAP_UNILATERAL_INFERRED`).
+- **Automatic Serve-Rule Alignment (`align_hitter_ids_with_serve_rule`)**: Uses the deterministic BWF rule *"previous rally winner always serves the next rally"* to detect global Stage 1 `P1 ↔ P2` slot inversion when Player 1 starts Set 1 on the bottom half (zero GT required):
+  - Match #28: `14/17` (`82.4%`) aligned → unchanged.
+  - Match #25 (Marin bottom-start): `0/31` (`0.0%`) → swapped → **`31/31` (`100.0%`)** aligned.
+  - Match #10 (Chou bottom-start): `0/34` (`0.0%`) → swapped → **`34/34` (`100.0%`)** aligned.
+
+| Match | `games_detected` | `SCORE_OCR_UNSTABLE` | Stage 2.5 Scored Coverage | Stage 4a Clean Scored Coverage |
+| :--- | :---: | :---: | :---: | :---: |
+| **Match #28** (MS 30fps) | `[1, 2]` | `1` | `57 / 67` (**85.1%**) | `55 / 67` (**82.1%**) |
+| **Match #25** (WS 30fps) | `[1, 2]` | `2` | `62 / 73` (**84.9%**) | `60 / 73` (**82.2%**) |
+| **Match #10** (MS 25fps) | `[1, 2]` | `3` | `58 / 72` (**80.6%**) | `51 / 72` (**70.8%**) |
+
+### 5.2 v3 Rally Outcome Classification: Val/Train Gate Calibration & Blind Held-Out Precision
+
+- **Why Tail-Window Gating & Pure IR (Val #21 WS + Train #37 MS, `n = 126` GT-aligned rallies)**:
+  - Full-rally `e_0 == serve` + full-rally alternation passed only `17 / 177` rallies across 3 matches; relaxing to tail-window gating (`e_last` clean & `ACCEPTED`, `shuttle_state != UNKNOWN`, last 2–3 strokes alternating, `e_0 == serve` for `n <= 2`) achieved **`87.5%` (`49/56`)** overall Winner/Loss axis precision (**`97.1%` (`34/35`)** on Loss-axis `n >= 3`, **`71.4%` (`15/21`)** on `TERMINAL_WINNER`, `0` hitter-ID errors).
+  - Adding Stage 1 post-last-stroke shuttle reversal only raised overall precision by `+2.0%` while cutting coverage by `32%` (`56 → 38`), and `tail_seg_gap <= 1.8s` eliminated `88%` of valid rallies (`p50 = 2.87s` dead-ball tail in Stage 0 segments). Stage 4 therefore remains a **100% pure-IR consumer**.
+- **Rule Fixes Applied**:
+  - `SCORE_GAP_UNILATERAL_INFERRED` allowed in score-winner consistency check;
+  - `PRESSURED_LOSS` pattern window boundary set to `<= e_last` with explicit attacker/defender role polarity table (`DEFENSIVE_SCRAMBLE` maps `player_id → defender`; `OFFENSIVE_PRESSURE / OPPONENT_MOMENTUM_REVERSAL / SMASH_AND_FOLLOW / FRONT_BACK_STRETCH / CROSS_COURT_PULL / NET_DOMINANCE_FORCED_LIFT` map `player_id → attacker`);
+  - Strict separation of `fact_tags` vs `attribution_tags` + single `primary_attribution`; `TERMINAL_LOSS_UNATTRIBUTED` is never labeled an unforced error (`PRESSURED_LOSS` vs `TERMINAL_LOSS_UNATTRIBUTED` is rule-based and not GT-verifiable from ShuttleSet `win_reason`/`lose_reason`).
+
+| Match | Classified / Total (`Coverage`) | `TERMINAL_WINNER` | `PRESSURED_LOSS` | `TERMINAL_LOSS_UNATTRIBUTED` | **Blind Axis Precision vs ShuttleSet GT** |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Match #28** (Held-Out MS) | `29 / 67` (`43.3%`) | `5` (`17.2%`) | `11` (`37.9%`) | `13` (`44.8%`) | **`26 / 29 (89.7%)`** — Winner **`5/5 (100.0%)`**, Loss **`21/24 (87.5%)`** |
+| **Match #25** (Held-Out WS) | `18 / 73` (`24.7%`) | `3` (`16.7%`) | `3` (`16.7%`) | `12` (`66.7%`) | **`18 / 18 (100.0%)`** — Winner **`3/3 (100.0%)`**, Loss **`15/15 (100.0%)`** |
+| **Match #10** (External 25fps) | `19 / 72` (`26.4%`) | `8` (`42.1%`) | `5` (`26.3%`) | `6` (`31.6%`) | *Unaligned 25fps external* |
+
+*Combined held-out blind precision (Match #28 + Match #25)*: **`44 / 47 (93.6%)`** overall Winner/Loss axis (**`8 / 8 = 100.0%`** on `TERMINAL_WINNER`, **`36 / 39 = 92.3%`** on Loss axis). Per-match per-class counts are mostly `n < 10` (`low_support = true`) and are flagged accordingly for downstream Stage 4b reporting. Full test suite: **`pytest` 44/44 passed**.
+
+---
+
+## 6. Deliverables & Paths
 
 - **Stage 4 Package**: `src/bti/stage4_tactics/` (`engine.py`, `patterns.py`, `reports.py`)
 - **Compact Viewer Exporter**: `src/bti/viz/viewer_export.py`

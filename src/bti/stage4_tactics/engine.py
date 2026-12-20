@@ -23,6 +23,7 @@ import pandas as pd
 
 from bti.schemas.ontology import map_shuttleset_to_canonical
 from bti.schemas.tactical_ir import StrokeEvent, TacticalIRDocument
+from bti.stage4_tactics.outcomes import classify_rally_outcomes
 from bti.stage4_tactics.patterns import extract_tactical_patterns
 
 CANONICAL_ORDER: tuple[str, ...] = (
@@ -506,6 +507,7 @@ def _compute_scoring_attribution(
         "ending_window_win_rate_by_player_action": ending_win_rates,
         "pattern_win_rate": pattern_win_rates,
         "clutch_vs_regular": clutch_vs_regular,
+        "rally_outcomes": classify_rally_outcomes(ir_doc, pat_doc),
     }
 
 

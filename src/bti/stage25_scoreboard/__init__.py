@@ -19,7 +19,10 @@ from bti.stage25_scoreboard.ocr import (
     parse_score_cell_text,
     vote_window_readings,
 )
-from bti.stage25_scoreboard.pipeline import enrich_ir_with_scoreboard
+from bti.stage25_scoreboard.pipeline import (
+    align_hitter_ids_with_serve_rule,
+    enrich_ir_with_scoreboard,
+)
 from bti.stage25_scoreboard.roi import (
     ROI_PRESETS,
     RallySamplePlan,
@@ -39,6 +42,7 @@ __all__ = [
     "ScoreboardOCRReader",
     "ScoreboardROIConfig",
     "WindowScoreObservation",
+    "align_hitter_ids_with_serve_rule",
     "build_mid_rally_fallback_timestamps",
     "build_rally_sample_plans",
     "enrich_ir_with_scoreboard",

@@ -348,7 +348,7 @@ def _compute_scoring_attribution(
         if rc is None or rc.rally_winner not in ("P1", "P2"):
             continue
         any_scored_winner = True
-        if rc.score_sync_flags:
+        if set(rc.score_sync_flags) - {"SCORE_GAP_UNILATERAL_INFERRED"}:
             continue
         if cfg.exclude_incomplete_rallies and evs_sorted[0].rally_status != "COMPLETE":
             continue
@@ -357,6 +357,7 @@ def _compute_scoring_attribution(
             "game_number": rc.game_number,
             "score_before": _extract_score_pair(rc.score_before),
             "score_after": _extract_score_pair(rc.score_after),
+            "unilateral_inferred": "SCORE_GAP_UNILATERAL_INFERRED" in rc.score_sync_flags,
             "events": evs_sorted,
         }
 
@@ -451,7 +452,20 @@ def _compute_scoring_attribution(
         sb = info["score_before"]
         if sb is None:
             continue
-        bkey = "clutch_ge18" if max(sb[0], sb[1]) >= 18 else "regular_lt18"
+        # For unilateral-inferred rallies (where exact score_before may be 1-2 pts above lower bound),
+        # only assign to a bucket when both bounds lie strictly on the same side of 18.
+        if info.get("unilateral_inferred"):
+            sa = info["score_after"]
+            if max(sb[0], sb[1]) >= 18:
+                bkey = "clutch_ge18"
+            elif sa is not None and max(sa[0], sa[1]) < 18:
+                bkey = "regular_lt18"
+            elif max(sb[0], sb[1]) + 2 < 18:
+                bkey = "regular_lt18"
+            else:
+                continue
+        else:
+            bkey = "clutch_ge18" if max(sb[0], sb[1]) >= 18 else "regular_lt18"
         buckets[bkey].append(info)
 
     clutch_vs_regular: dict[str, Any] = {}

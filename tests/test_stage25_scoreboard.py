@@ -210,32 +210,57 @@ def test_fsm_deuce_to_30_cap_and_immediate_zero_rollover() -> None:
 
 
 def test_fsm_missed_rally_reanchor_and_single_glitch_rejection() -> None:
-    # Scenario A: Missed short rally (+2 jump: 10-8 -> 12-8 -> 13-8) re-anchors cleanly without deadlock
-    res_gap = run_scoring_fsm([
-        RallyWindowInput(1, before_obs=_obs(9, 8), after_obs=_obs(10, 8)),
-        RallyWindowInput(2, after_obs=_obs(12, 8)),  # missed rally between 10-8 and 12-8
-        RallyWindowInput(3, after_obs=_obs(13, 8)),  # confirms new anchor 12-8 -> 13-8!
+    # Scenario A1: Confirmed unilateral +2 gap (8-10 -> 10-10 -> 10-11): 100% deterministic P1 winner!
+    res_uni2 = run_scoring_fsm([
+        RallyWindowInput(1, before_obs=_obs(8, 9), after_obs=_obs(8, 10)),
+        RallyWindowInput(2, after_obs=_obs(10, 10)),  # missed rally; only P1 scored (+2, 0)
+        RallyWindowInput(3, after_obs=_obs(10, 11)),  # confirms anchor 10-10 -> 10-11 (P2)
     ])
-    assert res_gap[0].rally_winner == "P1"
-    assert res_gap[1].rally_winner == "UNKNOWN"
-    assert "SCORE_GAP_REANCHORED" in res_gap[1].score_sync_flags
-    assert res_gap[2].score_before == {"P1": 12, "P2": 8}
-    assert res_gap[2].score_after == {"P1": 13, "P2": 8}
-    assert res_gap[2].rally_winner == "P1"
-    assert res_gap[2].score_sync_flags == []
+    assert res_uni2[0].rally_winner == "P2"
+    assert res_uni2[1].rally_winner == "P1"
+    assert res_uni2[1].score_sync_flags == ["SCORE_GAP_UNILATERAL_INFERRED"]
+    assert res_uni2[2].score_before == {"P1": 10, "P2": 10}
+    assert res_uni2[2].score_after == {"P1": 10, "P2": 11}
+    assert res_uni2[2].rally_winner == "P2"
+    assert res_uni2[2].score_sync_flags == []
 
-    # Scenario B: Single-window OCR glitch (10-8 -> 12-8 glitch -> 11-8) does NOT corrupt state!
+    # Scenario A2: Confirmed unilateral +3 gap (8-10 -> 11-10 -> 12-10): 100% deterministic P1 winner!
+    res_uni3 = run_scoring_fsm([
+        RallyWindowInput(1, before_obs=_obs(8, 9), after_obs=_obs(8, 10)),
+        RallyWindowInput(2, after_obs=_obs(11, 10)),
+        RallyWindowInput(3, after_obs=_obs(12, 10)),
+    ])
+    assert res_uni3[1].rally_winner == "P1"
+    assert res_uni3[1].score_sync_flags == ["SCORE_GAP_UNILATERAL_INFERRED"]
+    assert res_uni3[2].rally_winner == "P1"
+    assert res_uni3[2].score_sync_flags == []
+
+    # Scenario A3: Mixed gap (9-7 -> 10-8 -> 11-8, both scored +1/+1): MUST remain UNKNOWN!
+    res_mixed = run_scoring_fsm([
+        RallyWindowInput(1, before_obs=_obs(8, 7), after_obs=_obs(9, 7)),
+        RallyWindowInput(2, after_obs=_obs(10, 8)),  # ambiguous who won this rally
+        RallyWindowInput(3, after_obs=_obs(11, 8)),  # cleanly re-anchored 10-8 -> 11-8
+    ])
+    assert res_mixed[1].rally_winner == "UNKNOWN"
+    assert res_mixed[1].score_sync_flags == ["SCORE_GAP_REANCHORED"]
+    assert res_mixed[2].score_before == {"P1": 10, "P2": 8}
+    assert res_mixed[2].score_after == {"P1": 11, "P2": 8}
+    assert res_mixed[2].rally_winner == "P1"
+    assert res_mixed[2].score_sync_flags == []
+
+    # Scenario B: Single-window OCR glitch (10-8 -> 12-8 glitch -> 11-8) MUST NOT backfill or corrupt state!
     res_glitch = run_scoring_fsm([
         RallyWindowInput(1, before_obs=_obs(9, 8), after_obs=_obs(10, 8)),
         RallyWindowInput(2, after_obs=_obs(12, 8)),  # bogus 1-window OCR misread
         RallyWindowInput(3, after_obs=_obs(11, 8)),  # clean +1 from reliable 10-8
     ])
+    assert res_glitch[1].rally_winner == "UNKNOWN"
     assert res_glitch[2].score_before == {"P1": 10, "P2": 8}
     assert res_glitch[2].score_after == {"P1": 11, "P2": 8}
     assert res_glitch[2].rally_winner == "P1"
     assert res_glitch[2].score_sync_flags == []
 
-    # Scenario C: Illegal decrease / >30 score triggers SCORE_SYNC_CONFLICT and recovers after 2 consistent windows
+    # Scenario C: Illegal decrease / >30 score triggers SCORE_SYNC_CONFLICT and recovers cleanly
     res_conf = run_scoring_fsm([
         RallyWindowInput(1, before_obs=_obs(10, 8), after_obs=_obs(11, 8)),
         RallyWindowInput(2, after_obs=_obs(35, 8)),  # impossible >30 -> conflict

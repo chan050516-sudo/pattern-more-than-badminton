@@ -466,4 +466,56 @@ def run_scoring_fsm(rally_inputs: list[RallyWindowInput]) -> list[RallyScoreResu
             )
         )
 
+    _backfill_confirmed_unilateral_gaps(results)
     return results
+
+
+def _backfill_confirmed_unilateral_gaps(results: list[RallyScoreResult]) -> None:
+    """Deterministically infer rally_winner across confirmed unilateral score gaps.
+
+    If rally `k` is UNKNOWN with confirmed `score_before = (a1, a2)` in game `g`, and the
+    immediately following confirmed rally `j` (`k < j <= k + 2`) in the SAME game `g` starts at
+    confirmed `score_before = (b1, b2)` where ONLY ONE player scored (`1 <= dp <= 3` and the
+    other player's delta is `0`), then every point in `[k, j-1]` was mathematically won by that
+    player with zero ambiguity. Mixed gaps (`dp1 > 0 and dp2 > 0`) and unconfirmed glitches
+    remain `UNKNOWN`.
+    """
+    n = len(results)
+    for k in range(n):
+        rk = results[k]
+        if rk.rally_winner in ("P1", "P2") or rk.score_before is None or rk.game_number is None:
+            continue
+
+        # Find next confirmed clean rally j within 2 steps in the same game
+        j_match: int | None = None
+        for j in range(k + 1, min(n, k + 3)):
+            rj = results[j]
+            if rj.game_number != rk.game_number:
+                break
+            if rj.rally_winner in ("P1", "P2") and not rj.score_sync_flags and rj.score_before is not None:
+                j_match = j
+                break
+            # Only bridge across UNKNOWN rallies; if an intermediate rally already has a winner, stop
+            if rj.rally_winner in ("P1", "P2"):
+                break
+
+        if j_match is None:
+            continue
+
+        a1, a2 = rk.score_before["P1"], rk.score_before["P2"]
+        b1, b2 = results[j_match].score_before["P1"], results[j_match].score_before["P2"]  # type: ignore[index]
+        dp1, dp2 = b1 - a1, b2 - a2
+
+        if 1 <= dp1 <= 3 and dp2 == 0:
+            inferred_w: WinnerType = "P1"
+        elif dp1 == 0 and 1 <= dp2 <= 3:
+            inferred_w = "P2"
+        else:
+            continue
+
+        # Backfill every UNKNOWN rally in [k, j_match - 1]
+        for m in range(k, j_match):
+            rm = results[m]
+            if rm.rally_winner == "UNKNOWN":
+                rm.rally_winner = inferred_w
+                rm.score_sync_flags = ["SCORE_GAP_UNILATERAL_INFERRED"]

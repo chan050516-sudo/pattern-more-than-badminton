@@ -155,7 +155,8 @@ def enrich_ir_with_scoreboard(
             games_seen.add(rres.game_number)
         for fl in rres.score_sync_flags:
             flag_counts[fl] += 1
-        if rres.rally_winner in ("P1", "P2") and not rres.score_sync_flags:
+        non_blocking = set(rres.score_sync_flags) <= {"SCORE_GAP_UNILATERAL_INFERRED"}
+        if rres.rally_winner in ("P1", "P2") and non_blocking:
             scored_clean += 1
 
         for ev in evs:

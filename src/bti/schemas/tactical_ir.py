@@ -65,6 +65,7 @@ class PipelineMetadata(BaseModel):
     homography_calibration_version: str = Field(..., min_length=1)
     stage2_config: dict[str, Any] | None = None
     code_revision: str | None = None
+    scoreboard_audit: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _validate_singles_dimensions(self) -> PipelineMetadata:
@@ -83,16 +84,26 @@ class RallyContext(BaseModel):
 
     game_number: int | None = Field(default=None, ge=1, le=3)
     is_rally_ending_stroke: bool | None = None
-    score_before: tuple[int, int] | None = None
-    score_after: tuple[int, int] | None = None
-    rally_winner: str | None = None
+    score_before: dict[str, int] | tuple[int, int] | None = None
+    score_after: dict[str, int] | tuple[int, int] | None = None
+    rally_winner: Literal["P1", "P2", "UNKNOWN"] | None = None
+    score_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    score_sync_flags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_scores(self) -> RallyContext:
         for name in ("score_before", "score_after"):
             sc = getattr(self, name)
-            if sc is not None and (sc[0] < 0 or sc[1] < 0):
-                raise ValueError(f"{name} scores must be non-negative, got {sc}")
+            if sc is None:
+                continue
+            if isinstance(sc, dict):
+                if set(sc.keys()) != {"P1", "P2"}:
+                    raise ValueError(f"{name} dict must have exact keys {{'P1', 'P2'}}, got {set(sc.keys())}")
+                if any(v < 0 or v > 30 for v in sc.values()):
+                    raise ValueError(f"{name} scores must be in [0, 30], got {sc}")
+            else:
+                if sc[0] < 0 or sc[1] < 0:
+                    raise ValueError(f"{name} scores must be non-negative, got {sc}")
         return self
 
 

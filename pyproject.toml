@@ -40,6 +40,9 @@ download = [
     "yt-dlp>=2025.1.1",
     "gdown>=5.2.0",
 ]
+scoreboard = [
+    "rapidocr-onnxruntime>=1.4.0",
+]
 
 [project.scripts]
 bti = "bti.cli:main"

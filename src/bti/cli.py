@@ -12,6 +12,7 @@ from bti.stage0_shot_gate import Stage0Config, run_stage0_gate
 from bti.stage1_perception.court import CourtCalibration
 from bti.stage1_perception.pipeline import Stage1Config, run_stage1_perception
 from bti.stage2_events import HitDetectorConfig, compile_match_tactical_ir
+from bti.stage25_scoreboard import enrich_ir_with_scoreboard, load_roi_config
 from bti.stage3_classifier.inference import classify_tactical_ir_with_stage3
 from bti.stage4_tactics import TacticalFilterConfig, export_tactical_report
 from bti.viz import export_viewer_bundle, render_match_debug_highlights
@@ -80,6 +81,18 @@ def main(argv: list[str] | None = None) -> int:
     p_exp.add_argument("--bundles-index", type=Path, default=None, help="Optional bundles/index.json to register this match")
     p_exp.add_argument("--bundle-id", type=str, default=None)
     p_exp.add_argument("--bundle-label", type=str, default=None)
+
+    p_score = sub.add_parser(
+        "enrich-score",
+        help="Run Stage 2.5 non-destructive broadcast scoreboard OCR + BWF 21-point FSM on an IR JSON",
+    )
+    p_score.add_argument("--ir", type=Path, required=True, help="Input match_tactical_ir.json")
+    p_score.add_argument("--video", type=Path, required=True, help="Raw broadcast MP4/MKV")
+    p_score.add_argument("--roi-config", type=Path, default=None, help="Optional JSON/YAML normalized ROI config")
+    p_score.add_argument("--row0-player", choices=["P1", "P2"], default=None, help="Optional manual override for top scoreboard row")
+    p_score.add_argument("--out-ir", type=Path, default=None, help="Output IR path (defaults to overwriting --ir)")
+    p_score.add_argument("--report-dir", type=Path, default=None, help="Optional Stage 4 tactical_report/ dir to refresh")
+    p_score.add_argument("--bundle-dir", type=Path, default=None, help="Optional viewer_bundle/ dir to sync enriched IR")
 
     args = parser.parse_args(argv)
 
@@ -209,6 +222,27 @@ def main(argv: list[str] | None = None) -> int:
             bundle_label=args.bundle_label,
         )
         print(json.dumps(res, indent=2), flush=True)
+        return 0
+    if args.command == "enrich-score":
+        ir_doc = TacticalIRDocument.model_validate_json(args.ir.read_text(encoding="utf-8"))
+        roi_cfg = load_roi_config(args.roi_config)
+        enriched_ir, audit = enrich_ir_with_scoreboard(
+            ir_doc=ir_doc,
+            video_path=args.video,
+            roi_config=roi_cfg,
+            row0_override=args.row0_player,
+        )
+        out_ir = args.out_ir or args.ir
+        out_ir.parent.mkdir(parents=True, exist_ok=True)
+        out_ir.write_text(enriched_ir.model_dump_json(indent=2), encoding="utf-8")
+        TacticalIRDocument.model_validate_json(out_ir.read_text(encoding="utf-8"))
+        if args.bundle_dir is not None and args.bundle_dir.exists():
+            (args.bundle_dir / "match_tactical_ir.json").write_text(
+                enriched_ir.model_dump_json(indent=2), encoding="utf-8"
+            )
+        if args.report_dir is not None:
+            export_tactical_report(enriched_ir, out_dir=args.report_dir)
+        print(json.dumps(audit, indent=2), flush=True)
         return 0
     return 1
 

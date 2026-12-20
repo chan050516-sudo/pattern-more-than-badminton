@@ -23,6 +23,7 @@ import pandas as pd
 
 from bti.schemas.ontology import map_shuttleset_to_canonical
 from bti.schemas.tactical_ir import StrokeEvent, TacticalIRDocument
+from bti.stage4_tactics.patterns import extract_tactical_patterns
 
 CANONICAL_ORDER: tuple[str, ...] = (
     "serve",
@@ -307,6 +308,193 @@ def _compute_rally_loads(ir_doc: TacticalIRDocument) -> list[dict[str, Any]]:
     return rows
 
 
+def _extract_score_pair(sc: dict[str, int] | tuple[int, int] | None) -> tuple[int, int] | None:
+    if sc is None:
+        return None
+    if isinstance(sc, dict):
+        if "P1" in sc and "P2" in sc:
+            return (int(sc["P1"]), int(sc["P2"]))
+        return None
+    return (int(sc[0]), int(sc[1]))
+
+
+def _compute_scoring_attribution(
+    ir_doc: TacticalIRDocument,
+    cfg: TacticalFilterConfig,
+) -> dict[str, Any] | None:
+    """Compute audit-gated rally win/loss causality when Stage 2.5 scoreboard data is present.
+
+    Returns None when no rally has a valid scoreboard `rally_winner` in ('P1', 'P2').
+    Strictly gates on:
+      - `rally_winner in ('P1', 'P2')`
+      - `score_sync_flags` empty
+      - `rally_status == 'COMPLETE'` (when `cfg.exclude_incomplete_rallies` is True)
+      - clean audited strokes for stroke-level / ending-window breakdowns
+    """
+    by_rally: dict[int, list[StrokeEvent]] = defaultdict(list)
+    for ev in ir_doc.events:
+        by_rally[ev.rally_id].append(ev)
+
+    total_rallies = len(by_rally)
+    if total_rallies == 0:
+        return None
+
+    # Identify rallies with valid, conflict-free scoreboard winner & complete rally status
+    scored_rallies: dict[int, dict[str, Any]] = {}
+    any_scored_winner = False
+    for rid, evs in sorted(by_rally.items()):
+        evs_sorted = sorted(evs, key=lambda e: e.stroke_index)
+        rc = evs_sorted[0].rally_context
+        if rc is None or rc.rally_winner not in ("P1", "P2"):
+            continue
+        any_scored_winner = True
+        if rc.score_sync_flags:
+            continue
+        if cfg.exclude_incomplete_rallies and evs_sorted[0].rally_status != "COMPLETE":
+            continue
+        scored_rallies[rid] = {
+            "winner": rc.rally_winner,
+            "game_number": rc.game_number,
+            "score_before": _extract_score_pair(rc.score_before),
+            "score_after": _extract_score_pair(rc.score_after),
+            "events": evs_sorted,
+        }
+
+    if not any_scored_winner:
+        return None
+
+    n_valid = len(scored_rallies)
+    coverage = round(n_valid / max(1, total_rallies), 4)
+
+    # 1. Ending-window (last 2 strokes of each rally) action win rate by player
+    ending_stats: dict[str, dict[str, dict[str, int]]] = {
+        pid: {act: {"wins": 0, "support_n": 0} for act in CANONICAL_ORDER}
+        for pid in ("P1", "P2")
+    }
+    for info in scored_rallies.values():
+        winner = info["winner"]
+        evs_s = info["events"]
+        max_idx = evs_s[-1].stroke_index
+        for ev in evs_s:
+            if ev.stroke_index < max_idx - 1:
+                continue
+            if not _is_clean_event(ev, cfg):
+                continue
+            pid = ev.observed.hitter_player_id
+            act = ev.inferred.canonical_action
+            if pid in ending_stats and act in ending_stats[pid]:
+                ending_stats[pid][act]["support_n"] += 1
+                if pid == winner:
+                    ending_stats[pid][act]["wins"] += 1
+
+    ending_win_rates: dict[str, dict[str, Any]] = {}
+    for pid in ("P1", "P2"):
+        ending_win_rates[pid] = {}
+        for act in CANONICAL_ORDER:
+            sup = ending_stats[pid][act]["support_n"]
+            wins = ending_stats[pid][act]["wins"]
+            ending_win_rates[pid][act] = {
+                "wins": wins,
+                "support_n": sup,
+                "win_rate": round(wins / sup, 4) if sup > 0 else None,
+            }
+
+    # 2. Tactical pattern win rates (deduplicated per rally + player + pattern code)
+    pat_doc = extract_tactical_patterns(ir_doc)
+    tracked_codes = (
+        "SMASH_AND_FOLLOW",
+        "NET_DOMINANCE_FORCED_LIFT",
+        "FRONT_BACK_STRETCH",
+        "CROSS_COURT_PULL",
+        "BACKHAND_SIDE_PINNING",
+        "DEFENSIVE_SCRAMBLE",
+        "OFFENSIVE_PRESSURE",
+        "TEMPO_ACCELERATION",
+        "HIGH_CLEAR_RESET",
+        "OPPONENT_MOMENTUM_REVERSAL",
+    )
+    seen_pat_rally: set[tuple[int, str, str]] = set()
+    pat_agg: dict[str, dict[str, dict[str, int]]] = {
+        code: {scope: {"wins": 0, "support_n": 0} for scope in ("ALL", "P1", "P2")}
+        for code in tracked_codes
+    }
+    for p in pat_doc["patterns"]:
+        code = p["code"]
+        rid = int(p["rally_id"])
+        pid = p["player_id"]
+        if code not in pat_agg or rid not in scored_rallies or pid not in ("P1", "P2"):
+            continue
+        key = (rid, pid, code)
+        if key in seen_pat_rally:
+            continue
+        seen_pat_rally.add(key)
+        won = 1 if scored_rallies[rid]["winner"] == pid else 0
+        for scope in ("ALL", pid):
+            pat_agg[code][scope]["support_n"] += 1
+            pat_agg[code][scope]["wins"] += won
+
+    pattern_win_rates: dict[str, Any] = {}
+    for code in tracked_codes:
+        pattern_win_rates[code] = {}
+        for scope in ("ALL", "P1", "P2"):
+            sup = pat_agg[code][scope]["support_n"]
+            wins = pat_agg[code][scope]["wins"]
+            pattern_win_rates[code][scope] = {
+                "wins": wins,
+                "support_n": sup,
+                "win_rate": round(wins / sup, 4) if sup > 0 else None,
+            }
+
+    # 3. Clutch (max(score_before) >= 18) vs Regular (< 18) shot distribution & loss tendency
+    buckets: dict[str, list[dict[str, Any]]] = {"clutch_ge18": [], "regular_lt18": []}
+    for info in scored_rallies.values():
+        sb = info["score_before"]
+        if sb is None:
+            continue
+        bkey = "clutch_ge18" if max(sb[0], sb[1]) >= 18 else "regular_lt18"
+        buckets[bkey].append(info)
+
+    clutch_vs_regular: dict[str, Any] = {}
+    for bkey, rlist in buckets.items():
+        clean_strokes = [e for r in rlist for e in r["events"] if _is_clean_event(e, cfg)]
+        act_counts = Counter(e.inferred.canonical_action for e in clean_strokes)
+        n_st = len(clean_strokes)
+        # Losing player's final clean stroke in the rally (error / losing-shot tendency)
+        loser_final_acts: Counter[str] = Counter()
+        loser_final_n = 0
+        p1_wins = sum(1 for r in rlist if r["winner"] == "P1")
+        p2_wins = sum(1 for r in rlist if r["winner"] == "P2")
+        for r in rlist:
+            loser = "P2" if r["winner"] == "P1" else "P1"
+            loser_clean = [e for e in r["events"] if e.observed.hitter_player_id == loser and _is_clean_event(e, cfg)]
+            if loser_clean:
+                loser_final_acts[loser_clean[-1].inferred.canonical_action] += 1
+                loser_final_n += 1
+
+        clutch_vs_regular[bkey] = {
+            "support_rallies_n": len(rlist),
+            "p1_wins": p1_wins,
+            "p2_wins": p2_wins,
+            "support_clean_strokes_n": n_st,
+            "action_counts": {c: int(act_counts.get(c, 0)) for c in CANONICAL_ORDER},
+            "action_ratios": {c: round(act_counts.get(c, 0) / max(1, n_st), 4) for c in CANONICAL_ORDER},
+            "losing_player_final_stroke_support_n": loser_final_n,
+            "losing_player_final_stroke_counts": {c: int(loser_final_acts.get(c, 0)) for c in CANONICAL_ORDER},
+            "losing_player_final_stroke_ratios": {
+                c: round(loser_final_acts.get(c, 0) / max(1, loser_final_n), 4) for c in CANONICAL_ORDER
+            },
+        }
+
+    return {
+        "total_rallies": total_rallies,
+        "valid_scored_clean_rallies": n_valid,
+        "scored_rally_coverage": coverage,
+        "ending_window_win_rate_by_player_action": ending_win_rates,
+        "pattern_win_rate": pattern_win_rates,
+        "clutch_vs_regular": clutch_vs_regular,
+    }
+
+
 def analyze_tactical_ir(
     ir_doc: TacticalIRDocument,
     config: TacticalFilterConfig | None = None,
@@ -370,6 +558,7 @@ def analyze_tactical_ir(
         "transition_matrix_conditional_depth": cond_transitions_depth,
         "top_tactical_tendencies": top_tactical_tendencies[:30],
         "rally_loads": _compute_rally_loads(ir_doc),
+        "scoring_attribution": _compute_scoring_attribution(ir_doc, cfg),
     }
 
 

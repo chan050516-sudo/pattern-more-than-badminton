@@ -43,6 +43,10 @@ download = [
 scoreboard = [
     "rapidocr-onnxruntime>=1.4.0",
 ]
+brief = [
+    "google-genai>=1.0.0",
+    "python-dotenv>=1.0.0",
+]
 
 [project.scripts]
 bti = "bti.cli:main"

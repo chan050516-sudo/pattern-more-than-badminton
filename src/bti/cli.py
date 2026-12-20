@@ -14,7 +14,11 @@ from bti.stage1_perception.pipeline import Stage1Config, run_stage1_perception
 from bti.stage2_events import HitDetectorConfig, compile_match_tactical_ir
 from bti.stage25_scoreboard import enrich_ir_with_scoreboard, load_roi_config
 from bti.stage3_classifier.inference import classify_tactical_ir_with_stage3
-from bti.stage4_tactics import TacticalFilterConfig, export_tactical_report
+from bti.stage4_tactics import (
+    TacticalFilterConfig,
+    export_tactical_report,
+    generate_verified_tactical_brief,
+)
 from bti.viz import (
     export_viewer_bundle,
     render_match_debug_highlights,
@@ -97,6 +101,26 @@ def main(argv: list[str] | None = None) -> int:
     p_score.add_argument("--out-ir", type=Path, default=None, help="Output IR path (defaults to overwriting --ir)")
     p_score.add_argument("--report-dir", type=Path, default=None, help="Optional Stage 4 tactical_report/ dir to refresh")
     p_score.add_argument("--bundle-dir", type=Path, default=None, help="Optional viewer_bundle/ dir to sync enriched IR")
+
+    p_brief = sub.add_parser(
+        "generate-brief",
+        help="Run Stage 4b constrained Vertex AI tactical brief compiler + deterministic citation verifier",
+    )
+    p_brief.add_argument("--report-dir", type=Path, required=True, help="Stage 4a tactical_report/ directory")
+    p_brief.add_argument("--ir", type=Path, required=True, help="Match match_tactical_ir.json path")
+    p_brief.add_argument("--model", type=str, default="gemini-3.8-flash", help="Vertex AI Gemini model name")
+    p_brief.add_argument("--location", type=str, default=None, help="Optional Vertex AI location override (default from .env or asia-southeast1)")
+    p_brief.add_argument("--timeout-sec", type=int, default=120, help="Total streaming timeout in seconds (default 120)")
+    p_brief.add_argument("--ttft-timeout-sec", type=int, default=15, help="First-chunk / per-chunk read timeout in seconds (default 15)")
+    p_brief.add_argument("--max-tries", type=int, default=3, help="Max transient transport retries per request (default 3)")
+    p_brief.add_argument(
+        "--thinking-level",
+        choices=["MINIMAL", "LOW", "MEDIUM", "HIGH"],
+        default="MEDIUM",
+        help="Vertex AI Gemini thinking_level (default MEDIUM)",
+    )
+    p_brief.add_argument("--bundle-dir", type=Path, default=None, help="Optional viewer_bundle/ dir to copy tactical_brief.json")
+    p_brief.add_argument("--dry-run", action="store_true", help="Compile and inspect <12 KB prompt payload without calling Vertex AI")
 
     args = parser.parse_args(argv)
 
@@ -245,6 +269,58 @@ def main(argv: list[str] | None = None) -> int:
         if args.bundle_dir is not None and args.bundle_dir.exists():
             sync_viewer_bundle_with_ir(args.bundle_dir, enriched_ir)
         print(json.dumps(audit, indent=2), flush=True)
+        return 0
+    if args.command == "generate-brief":
+        summary_path = args.report_dir / "tactical_summary.json"
+        patterns_path = args.report_dir / "tactical_patterns.json"
+        if not summary_path.exists() or not patterns_path.exists():
+            raise FileNotFoundError(
+                f"Expected tactical_summary.json and tactical_patterns.json in {args.report_dir}"
+            )
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        patterns_doc = json.loads(patterns_path.read_text(encoding="utf-8"))
+        ir_doc = TacticalIRDocument.model_validate_json(args.ir.read_text(encoding="utf-8"))
+
+        brief_doc, meta = generate_verified_tactical_brief(
+            summary=summary,
+            patterns_doc=patterns_doc,
+            ir_doc=ir_doc,
+            model_name=args.model,
+            location_override=args.location,
+            timeout_sec=args.timeout_sec,
+            ttft_timeout_sec=args.ttft_timeout_sec,
+            max_tries=args.max_tries,
+            thinking_level=args.thinking_level,
+            dry_run=args.dry_run,
+        )
+        if args.dry_run or brief_doc is None:
+            print(json.dumps(meta, indent=2, ensure_ascii=False), flush=True)
+            return 0
+
+        out_brief = args.report_dir / "tactical_brief.json"
+        out_brief.write_text(brief_doc.model_dump_json(indent=2), encoding="utf-8")
+        if args.bundle_dir is not None:
+            args.bundle_dir.mkdir(parents=True, exist_ok=True)
+            (args.bundle_dir / "tactical_brief.json").write_text(
+                brief_doc.model_dump_json(indent=2), encoding="utf-8"
+            )
+        print(
+            json.dumps(
+                {
+                    "out_brief": str(out_brief),
+                    "bundle_synced": str(args.bundle_dir / "tactical_brief.json") if args.bundle_dir else None,
+                    "match_id": brief_doc.match_id,
+                    "reliability_tier": brief_doc.audit_disclosure.reliability_tier,
+                    "n_findings": len(brief_doc.key_findings),
+                    "n_resolved_citations": len(brief_doc.resolved_citations),
+                    "verification_meta": brief_doc.verification_meta.model_dump(),
+                    "payload_bytes": meta["payload_bytes"],
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
         return 0
     return 1
 

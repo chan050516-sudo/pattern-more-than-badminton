@@ -160,6 +160,7 @@ export default function App() {
   const [manifest, setManifest] = useState(null);
   const [irDoc, setIrDoc] = useState(null);
   const [patternsDoc, setPatternsDoc] = useState(null);
+  const [briefDoc, setBriefDoc] = useState(null);
   const [loadingMatch, setLoadingMatch] = useState(false);
   const [loadErr, setLoadErr] = useState(null);
 
@@ -177,7 +178,7 @@ export default function App() {
   const [liveState, setLiveState] = useState(EMPTY_LIVE_STATE);
 
   // Lower right ledger tabs & filters
-  const [ledgerTab, setLedgerTab] = useState("commentary"); // "commentary" | "strokes"
+  const [ledgerTab, setLedgerTab] = useState("commentary"); // "commentary" | "strokes" | "report"
   const [scopeMode, setScopeMode] = useState("rally"); // "rally" | "all" | "flagged"
   const [expandedPatternId, setExpandedPatternId] = useState(null);
   const [shardReadyTick, setShardReadyTick] = useState(0);
@@ -240,6 +241,7 @@ export default function App() {
     setCurrentSec(0);
     setDuration(1);
     setLiveState(EMPTY_LIVE_STATE);
+    setBriefDoc(null);
     setExpandedPatternId(null);
     setLoadingMatch(true);
     setLoadErr(null);
@@ -247,10 +249,13 @@ export default function App() {
     async function loadBundle() {
       try {
         const base = `/bundles/${encodeURIComponent(selectedMatchId)}`;
-        const [mRes, irRes, patRes] = await Promise.all([
+        const [mRes, irRes, patRes, briefJson] = await Promise.all([
           fetch(`${base}/viewer_manifest.json`),
           fetch(`${base}/match_tactical_ir.json`),
           fetch(`${base}/tactical_patterns.json`),
+          fetch(`${base}/tactical_brief.json`)
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
         ]);
         if (!mRes.ok || !irRes.ok || !patRes.ok) {
           throw new Error(`Bundle assets missing for ${selectedMatchId}`);
@@ -261,6 +266,7 @@ export default function App() {
         setManifest(mJson);
         setIrDoc(irJson);
         setPatternsDoc(patJson);
+        setBriefDoc(briefJson);
 
         // Estimate duration fallback from last shard/event until video metadata loads
         const lastShardEnd = mJson.shards?.length ? mJson.shards[mJson.shards.length - 1].end_sec : 1;
@@ -780,6 +786,33 @@ export default function App() {
     [duration, videoSrc, renderOverlayAtTime]
   );
 
+  // Fast lookup map for verified REPORT citation seek buttons ("R22·S6" -> timestamp_sec)
+  const citationMap = useMemo(() => {
+    const map = new Map();
+    for (const ev of events) {
+      map.set(`R${ev.rally_id}·S${ev.stroke_index}`, {
+        timestamp_sec: ev.timing.timestamp_sec,
+        frame: ev.timing.hit_frame,
+      });
+    }
+    for (const c of briefDoc?.resolved_citations || []) {
+      map.set(c.ref, { timestamp_sec: c.timestamp_sec, frame: c.frame });
+    }
+    return map;
+  }, [events, briefDoc]);
+
+  const jumpToCitation = useCallback(
+    (refStr) => {
+      const target = citationMap.get(refStr);
+      if (!target) return;
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
+      }
+      jumpToSec(target.timestamp_sec);
+    },
+    [citationMap, jumpToSec]
+  );
+
   const jumpFlagged = (dir) => {
     if (!flaggedEvents.length) return;
     if (dir > 0) {
@@ -1175,34 +1208,52 @@ export default function App() {
                 >
                   STROKES
                 </button>
+                <button
+                  className={`seg-btn ${ledgerTab === "report" ? "active" : ""}`}
+                  onClick={() => setLedgerTab("report")}
+                >
+                  REPORT
+                </button>
               </div>
 
-              <div className="seg-group">
-                <button
-                  className={`seg-btn ${scopeMode === "rally" ? "active" : ""}`}
-                  onClick={() => setScopeMode("rally")}
-                >
-                  RALLY #{activeRallyId ?? "-"}
-                </button>
-                <button
-                  className={`seg-btn ${scopeMode === "all" ? "active" : ""}`}
-                  onClick={() => setScopeMode("all")}
-                >
-                  ALL ({ledgerTab === "commentary" ? patterns.length : events.length})
-                </button>
-                {viewMode === "audit" && (
+              {ledgerTab === "report" ? (
+                <div className="report-bar-meta mono">
+                  {briefDoc
+                    ? `${briefDoc.verification_meta.all_citations_verified ? "VERIFIED" : "STRIPPED"} · ${
+                        briefDoc.resolved_citations.length
+                      } REFS`
+                    : "UNCOMPILED"}
+                </div>
+              ) : (
+                <div className="seg-group">
                   <button
-                    className={`seg-btn ${scopeMode === "flagged" ? "active" : ""}`}
-                    onClick={() => setScopeMode("flagged")}
+                    className={`seg-btn ${scopeMode === "rally" ? "active" : ""}`}
+                    onClick={() => setScopeMode("rally")}
                   >
-                    FLAGGED
+                    RALLY #{activeRallyId ?? "-"}
                   </button>
-                )}
-              </div>
+                  <button
+                    className={`seg-btn ${scopeMode === "all" ? "active" : ""}`}
+                    onClick={() => setScopeMode("all")}
+                  >
+                    ALL ({ledgerTab === "commentary" ? patterns.length : events.length})
+                  </button>
+                  {viewMode === "audit" && (
+                    <button
+                      className={`seg-btn ${scopeMode === "flagged" ? "active" : ""}`}
+                      onClick={() => setScopeMode("flagged")}
+                    >
+                      FLAGGED
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="ledger-scroll">
-              {ledgerTab === "commentary" ? (
+              {ledgerTab === "report" ? (
+                <ReportPanel briefDoc={briefDoc} onJumpCitation={jumpToCitation} />
+              ) : ledgerTab === "commentary" ? (
                 filteredPatterns.length > 0 ? (
                   filteredPatterns.map((p) => {
                     const isLive = currentSec >= p.start_sec - 0.25 && currentSec <= p.end_sec + 1.0;
@@ -1297,6 +1348,158 @@ export default function App() {
           </div>
         </aside>
       </main>
+    </div>
+  );
+}
+
+function ReportPanel({ briefDoc, onJumpCitation }) {
+  if (!briefDoc) {
+    return (
+      <div className="report-empty mono">
+        NO TACTICAL BRIEF COMPILED — RUN bti generate-brief
+      </div>
+    );
+  }
+
+  const ad = briefDoc.audit_disclosure;
+  const vm = briefDoc.verification_meta;
+  const tierCls =
+    ad.reliability_tier === "OOD_DEGRADED"
+      ? "ood"
+      : ad.reliability_tier === "HIGH"
+        ? "high"
+        : "moderate";
+
+  return (
+    <div className="report-panel">
+      {/* 1. Solid Swiss Audit Disclosure Strip */}
+      <div className="report-audit-bar">
+        <div className="report-audit-badges">
+          <span className="report-kv mono">
+            CLEAN COVERAGE <strong>{(ad.clean_coverage * 100).toFixed(1)}%</strong>
+          </span>
+          <span className="report-kv mono">
+            ABSTAIN <strong>{(ad.abstain_rate * 100).toFixed(1)}%</strong>
+          </span>
+          <span className={`report-tier-badge ${tierCls}`}>{ad.reliability_tier}</span>
+          <span className={`report-ver-badge ${vm.all_citations_verified ? "ok" : "warn"}`}>
+            {vm.all_citations_verified
+              ? "VERIFIED CITATIONS"
+              : `STRIPPED (${vm.invalid_refs_stripped.length})`}
+          </span>
+        </div>
+        <div className="report-disclosure-text">{ad.disclosure_text}</div>
+      </div>
+
+      {/* 2. Executive Summary */}
+      <div className="report-section">
+        <div className="eyebrow">EXECUTIVE SUMMARY</div>
+        <p className="report-summary-text">{briefDoc.executive_summary}</p>
+      </div>
+
+      {/* 3. Key Findings */}
+      <div className="report-section">
+        <div className="eyebrow">KEY TACTICAL FINDINGS ({briefDoc.key_findings.length})</div>
+        <div className="report-findings">
+          {briefDoc.key_findings.map((f) => (
+            <div key={f.id} className="finding-card">
+              <div className="finding-head">
+                <span className="finding-cat">{f.category}</span>
+                <span className="finding-id mono">{f.id}</span>
+                <span className="finding-title">{f.title}</span>
+              </div>
+              <p className="finding-claim">{f.claim}</p>
+              {f.metric_basis?.length > 0 && (
+                <div className="finding-metrics">
+                  {f.metric_basis.map((m, idx) => (
+                    <span key={idx} className="metric-pill mono">
+                      {m}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {f.caveat && <div className="finding-caveat">CAVEAT: {f.caveat}</div>}
+              {f.evidence_refs?.length > 0 && (
+                <div className="citation-row">
+                  <span className="citation-lbl mono">EVIDENCE:</span>
+                  {f.evidence_refs.map((ref) => (
+                    <button
+                      key={ref}
+                      type="button"
+                      className="citation-btn mono"
+                      onClick={() => onJumpCitation(ref)}
+                      title={`Jump & pause video at ${ref}`}
+                    >
+                      [{ref}]
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 4. Player Profiles */}
+      <div className="report-section">
+        <div className="eyebrow">PLAYER PROFILES</div>
+        <div className="profiles-grid">
+          {["P1", "P2"].map((pid) => {
+            const prof = briefDoc.player_profiles?.[pid];
+            if (!prof) return null;
+            return (
+              <div key={pid} className="profile-box">
+                <div className="profile-head">
+                  <span className="profile-pid mono">{prof.player_id}</span>
+                  <span className="profile-name">{prof.player_name}</span>
+                </div>
+                <div className="profile-sub">DOMINANT PATTERNS</div>
+                <ul className="profile-list">
+                  {prof.dominant_patterns.map((d, idx) => (
+                    <li key={idx}>{d}</li>
+                  ))}
+                </ul>
+                <div className="profile-sub">VULNERABILITIES</div>
+                <ul className="profile-list">
+                  {prof.vulnerabilities.map((v, idx) => (
+                    <li key={idx}>{v}</li>
+                  ))}
+                </ul>
+                {prof.evidence_refs?.length > 0 && (
+                  <div className="citation-row">
+                    {prof.evidence_refs.map((ref) => (
+                      <button
+                        key={ref}
+                        type="button"
+                        className="citation-btn mono"
+                        onClick={() => onJumpCitation(ref)}
+                      >
+                        [{ref}]
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 5. Suppressed / Low-Support Topics */}
+      {briefDoc.suppressed_or_low_support_topics?.length > 0 && (
+        <div className="report-section">
+          <div className="eyebrow">SUPPRESSED / LOW-SUPPORT TOPICS</div>
+          <ul className="suppressed-list mono">
+            {briefDoc.suppressed_or_low_support_topics.map((t, idx) => (
+              <li key={idx}>{t}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="report-meta-stamp mono">
+        {briefDoc.schema_version} · {vm.model_name} · retries={vm.retry_count} · {vm.generated_at}
+      </div>
     </div>
   );
 }

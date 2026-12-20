@@ -925,3 +925,274 @@ body,
   color: var(--muted);
   font-size: 11px;
 }
+
+/* ==================== STAGE 4B REPORT TAB (SWISS EDITORIAL LIGHT) ==================== */
+.report-bar-meta {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.report-empty {
+  padding: 20px 12px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.report-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.report-audit-bar {
+  padding: 8px 12px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.report-audit-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.report-kv {
+  font-size: 10px;
+  color: var(--muted);
+  padding: 2px 5px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+}
+
+.report-kv strong {
+  color: var(--ink);
+}
+
+.report-tier-badge,
+.report-ver-badge {
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.report-tier-badge.high,
+.report-ver-badge.ok {
+  background: var(--clean);
+  color: var(--surface);
+}
+
+.report-tier-badge.moderate {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.report-tier-badge.ood,
+.report-ver-badge.warn {
+  background: var(--audit);
+  color: var(--ink);
+}
+
+.report-disclosure-text {
+  font-size: 11px;
+  color: var(--ink);
+  line-height: 1.38;
+}
+
+.report-section {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rule-strong);
+}
+
+.report-summary-text {
+  margin: 5px 0 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.report-findings {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+}
+
+.finding-card {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.finding-card:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.finding-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.finding-cat {
+  padding: 1px 6px;
+  background: var(--ink);
+  color: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.finding-id {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.finding-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.finding-claim {
+  margin: 0 0 5px 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--ink);
+}
+
+.finding-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+
+.metric-pill {
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--rule-strong);
+  padding: 1px 5px;
+}
+
+.finding-caveat {
+  font-size: 10.5px;
+  color: var(--ink);
+  background: #fef3c7;
+  border-left: 3px solid var(--audit);
+  padding: 3px 7px;
+  margin-bottom: 5px;
+}
+
+.citation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.citation-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.citation-btn {
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--ink);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.citation-btn:hover {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.profiles-grid {
+  margin-top: 6px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.profile-box {
+  border: 1px solid var(--rule-strong);
+  padding: 8px;
+  background: var(--paper);
+  min-width: 0;
+}
+
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.profile-pid {
+  padding: 1px 5px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.profile-name {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-sub {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.profile-list {
+  margin: 2px 0 4px 14px;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--ink);
+}
+
+.suppressed-list {
+  margin: 5px 0 0 14px;
+  padding: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.report-meta-stamp {
+  padding: 6px 12px;
+  font-size: 9.5px;
+  color: var(--muted);
+  background: var(--paper);
+}

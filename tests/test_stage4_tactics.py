@@ -24,6 +24,7 @@ from bti.stage4_tactics import (
     export_tactical_report,
     extract_tactical_patterns,
 )
+from bti.stage4_tactics.patterns import _is_backhand_zone
 from bti.viz import update_bundles_index
 
 
@@ -155,17 +156,28 @@ def test_stage4_filters_conflicts_and_computes_conditional_transitions() -> None
 
 
 def test_pattern_circuit_breaker_and_handedness_aware_backhand_pinning() -> None:
-    # Rally 1: clean Smash-and-Follow + Backhand-Side Pinning against LEFT-handed P2 (*_right)
+    # Verify court-half mirroring directly:
+    # player_bottom (facing away): R backhand = *_left, L backhand = *_right
+    assert _is_backhand_zone("back_left", "R", "player_bottom") is True
+    assert _is_backhand_zone("back_right", "R", "player_bottom") is False
+    assert _is_backhand_zone("back_right", "L", "player_bottom") is True
+    # player_top (facing camera, mirrored): R backhand = *_right, L backhand = *_left
+    assert _is_backhand_zone("back_right", "R", "player_top") is True
+    assert _is_backhand_zone("back_left", "R", "player_top") is False
+    assert _is_backhand_zone("back_left", "L", "player_top") is True
+    assert _is_backhand_zone("back_right", "L", "player_top") is False
+
+    # Rally 1: clean Smash-and-Follow + Backhand-Side Pinning against LEFT-handed P2 on player_top (*_left!)
     clean_rally = [
-        _mk_ev(1, 1, "P1", "smash", "back_right", disp=3.4, launch_ang=-28.0, aroundhead=True),
+        _mk_ev(1, 1, "P1", "smash", "back_left", disp=3.4, launch_ang=-28.0, aroundhead=True),
         _mk_ev(1, 2, "P2", "lift", "back_center", disp=2.1, launch_ang=52.0),
-        _mk_ev(1, 3, "P1", "rush", "front_right", disp=3.6, launch_ang=-24.0),
+        _mk_ev(1, 3, "P1", "rush", "front_left", disp=3.6, launch_ang=-24.0),
     ]
     # Rally 2: identical actions EXCEPT stroke 2 is ABSTAIN -> MUST suppress Smash-and-Follow!
     broken_rally = [
-        _mk_ev(2, 1, "P1", "smash", "back_right", disp=3.4),
+        _mk_ev(2, 1, "P1", "smash", "back_left", disp=3.4),
         _mk_ev(2, 2, "P2", "UNKNOWN", "back_center", status="ABSTAIN", review=True, flags=["SHUTTLE_UNKNOWN_AT_HIT"]),
-        _mk_ev(2, 3, "P1", "rush", "front_right", disp=3.6),
+        _mk_ev(2, 3, "P1", "rush", "front_left", disp=3.6),
     ]
     doc = _mk_doc(clean_rally + broken_rally, p2_hand="L")
     pat_doc = extract_tactical_patterns(doc)
@@ -174,7 +186,7 @@ def test_pattern_circuit_breaker_and_handedness_aware_backhand_pinning() -> None
     r2_codes = {p["code"] for p in pat_doc["patterns"] if p["rally_id"] == 2}
 
     assert "SMASH_AND_FOLLOW" in r1_codes
-    assert "BACKHAND_SIDE_PINNING" in r1_codes  # *_right is backhand for L-handed P2!
+    assert "BACKHAND_SIDE_PINNING" in r1_codes  # *_left is backhand for L-handed P2 on player_top!
     assert "FRONT_BACK_STRETCH" in r1_codes
     assert "OPPONENT_MOMENTUM_REVERSAL" in r1_codes
     assert "AROUNDHEAD_ATTACK" in r1_codes
@@ -183,6 +195,29 @@ def test_pattern_circuit_breaker_and_handedness_aware_backhand_pinning() -> None
     assert "PATTERN_SUPPRESSED" in r2_codes
     assert "SMASH_AND_FOLLOW" not in r2_codes
     assert "BACKHAND_SIDE_PINNING" not in r2_codes
+
+
+def test_rally_load_lower_bound_disclosure_and_alternation_guard() -> None:
+    # 8-stroke rally with 1 ABSTAIN stroke -> RALLY_LOAD_SUMMARY must flag is_lower_bound=True
+    evs = [
+        _mk_ev(1, 1, "P1", "net", "front_center", disp=1.5),
+        _mk_ev(1, 2, "P2", "net", "front_center", disp=1.5),
+        _mk_ev(1, 3, "P1", "lift", "back_center", disp=2.0),
+        _mk_ev(1, 4, "P2", "drop", "front_center", disp=2.0),
+        _mk_ev(1, 5, "P1", "UNKNOWN", "mid_center", status="ABSTAIN", review=True, flags=["SHUTTLE_UNKNOWN_AT_HIT"]),
+        _mk_ev(1, 6, "P2", "clear", "back_center", disp=2.0),
+        _mk_ev(1, 7, "P1", "smash", "mid_center", disp=2.0),
+        _mk_ev(1, 8, "P2", "lift", "back_center", disp=2.0),
+    ]
+    doc = _mk_doc(evs)
+    pat_doc = extract_tactical_patterns(doc)
+    loads = [p for p in pat_doc["patterns"] if p["code"] == "RALLY_LOAD_SUMMARY"]
+    assert len(loads) == 1
+    assert loads[0]["evidence"]["is_lower_bound"] is True
+    assert loads[0]["evidence"]["n_clean_strokes"] == 7
+    assert "lower-bound" in loads[0]["commentary"]
+    # B-3 NET_DOMINANCE_FORCED_LIFT triggers cleanly on alternating S1(P1 net)->S2(P2 net)->S3(P1 lift)
+    assert any(p["code"] == "NET_DOMINANCE_FORCED_LIFT" for p in pat_doc["patterns"])
 
 
 def test_export_tactical_report_creates_csv_json_and_pngs(tmp_path: Path) -> None:

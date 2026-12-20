@@ -43,11 +43,23 @@ def _zone_depth(zone: str) -> str:
     return "UNKNOWN"
 
 
-def _is_backhand_zone(zone: str, opp_handedness: str) -> bool:
-    if zone == "UNKNOWN" or opp_handedness not in ("R", "L"):
+def _is_backhand_zone(
+    zone: str,
+    opp_handedness: str,
+    opp_court_half: str,
+) -> bool:
+    """Determine whether a camera-frame interception zone targets the opponent's backhand wing.
+
+    `classify_interception_zone` defines `left`/`right` in camera coordinates (left/right of screen):
+      - `player_bottom` faces AWAY from camera -> right-handed backhand is `*_left`, left-handed is `*_right`.
+      - `player_top` faces TOWARD camera -> mirrored! Right-handed backhand is `*_right`, left-handed is `*_left`.
+    """
+    if zone == "UNKNOWN" or opp_handedness not in ("R", "L") or opp_court_half not in ("player_top", "player_bottom"):
         return False
-    # Right-handed opponent's backhand side is *_left; left-handed opponent's is *_right
-    target_suffix = "_left" if opp_handedness == "R" else "_right"
+    if opp_court_half == "player_bottom":
+        target_suffix = "_left" if opp_handedness == "R" else "_right"
+    else:
+        target_suffix = "_right" if opp_handedness == "R" else "_left"
     return zone.endswith(target_suffix)
 
 
@@ -343,12 +355,18 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                 )
 
             # ------------------------------------------------------------------
-            # MULTI-STROKE SLIDING WINDOWS (strictly require ALL strokes in window clean!)
+            # MULTI-STROKE SLIDING WINDOWS (strictly require ALL strokes in window clean + explicit alternation!)
             # ------------------------------------------------------------------
-            # 1) Layer A-2: Tempo Acceleration / Flat Exchange (3 consecutive fast flat strokes)
+            # 1) Layer A-2: Tempo Acceleration / Flat Exchange (3 consecutive fast flat alternating strokes)
             if i >= 2:
                 win3 = evs[i - 2 : i + 1]
-                if _window_clean(win3):
+                e0, e1, e2 = win3
+                if (
+                    _window_clean(win3)
+                    and h_pid in ("P1", "P2")
+                    and e0.observed.hitter_player_id == h_pid
+                    and e1.observed.hitter_player_id == o_pid
+                ):
                     ivs = [e.analytics.stroke_to_stroke_interval_sec for e in win3]
                     angs = [e.observed.shuttle_2d_launch_angle_deg for e in win3]
                     if all(isinstance(x, (int, float)) and x < 0.58 for x in ivs) and all(
@@ -370,11 +388,16 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                             },
                         )
 
-            # 2) Layer A-1: Front-Back Stretch / Cross-Court Pull (same player's 2 consecutive shots i-2 & i)
+            # 2) Layer A-1: Front-Back Stretch / Cross-Court Pull (explicit H -> O -> H)
             if i >= 2:
                 win3 = evs[i - 2 : i + 1]
-                prev_own = evs[i - 2]
-                if _window_clean(win3) and prev_own.observed.hitter_player_id == h_pid:
+                prev_own, mid_opp, _ = win3
+                if (
+                    _window_clean(win3)
+                    and h_pid in ("P1", "P2")
+                    and prev_own.observed.hitter_player_id == h_pid
+                    and mid_opp.observed.hitter_player_id == o_pid
+                ):
                     z1 = _zone_depth(prev_own.observed.estimated_interception_zone)
                     z2 = _zone_depth(ev.observed.estimated_interception_zone)
                     disps = [
@@ -422,17 +445,27 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                             },
                         )
 
-            # 3) Layer A-5: Backhand-Side Pinning (same player targets opponent backhand >= 2 consecutive shots)
+            # 3) Layer A-5: Backhand-Side Pinning (explicit H -> O -> H + court-half mirrored backhand wing)
             if i >= 2:
                 win3 = evs[i - 2 : i + 1]
-                prev_own = evs[i - 2]
+                prev_own, mid_opp, _ = win3
                 opp_info = ir_doc.pipeline_metadata.players.get(o_pid)
                 opp_hand = opp_info.handedness if opp_info is not None else "UNKNOWN"
+                opp_half_prev = (
+                    "player_top" if prev_own.observed.hitter_candidate == "player_bottom"
+                    else ("player_bottom" if prev_own.observed.hitter_candidate == "player_top" else "UNKNOWN")
+                )
+                opp_half_cur = (
+                    "player_top" if ev.observed.hitter_candidate == "player_bottom"
+                    else ("player_bottom" if ev.observed.hitter_candidate == "player_top" else "UNKNOWN")
+                )
                 if (
                     _window_clean(win3)
+                    and h_pid in ("P1", "P2")
                     and prev_own.observed.hitter_player_id == h_pid
-                    and _is_backhand_zone(prev_own.observed.estimated_interception_zone, opp_hand)
-                    and _is_backhand_zone(ev.observed.estimated_interception_zone, opp_hand)
+                    and mid_opp.observed.hitter_player_id == o_pid
+                    and _is_backhand_zone(prev_own.observed.estimated_interception_zone, opp_hand, opp_half_prev)
+                    and _is_backhand_zone(ev.observed.estimated_interception_zone, opp_hand, opp_half_cur)
                 ):
                     emit(
                         "A_GEOMETRY",
@@ -441,20 +474,22 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                         h_pid,
                         win3,
                         "Backhand-Side Pinning",
-                        f"{h_lbl} pins {o_lbl} (handedness={opp_hand}) on the backhand wing for 2 consecutive shots ({prev_own.observed.estimated_interception_zone} -> {ev.observed.estimated_interception_zone}).",
+                        f"{h_lbl} pins {o_lbl} (handedness={opp_hand}, {opp_half_cur}) on the backhand wing for 2 consecutive shots ({prev_own.observed.estimated_interception_zone} -> {ev.observed.estimated_interception_zone}).",
                         {
                             "opponent_handedness": opp_hand,
+                            "opponent_court_half": opp_half_cur,
                             "target_zones": [prev_own.observed.estimated_interception_zone, ev.observed.estimated_interception_zone],
                             "actions": [prev_own.inferred.canonical_action, ev.inferred.canonical_action],
                         },
                     )
 
-            # 4) Layer B-1: Smash-and-Follow (smash -> opp lift/net -> hitter rush/net/smash)
+            # 4) Layer B-1: Smash-and-Follow (explicit H -> O -> H: smash -> defense -> follow-up)
             if i >= 2:
                 win3 = evs[i - 2 : i + 1]
                 e0, e1, e2 = win3
                 if (
                     _window_clean(win3)
+                    and h_pid in ("P1", "P2")
                     and e0.observed.hitter_player_id == h_pid
                     and e1.observed.hitter_player_id == o_pid
                     and e0.inferred.canonical_action == "smash"
@@ -475,12 +510,13 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                         },
                     )
 
-            # 5) Layer B-2: Clear/Drop-Smash Setup (clear/drop -> opp return -> hitter smash)
+            # 5) Layer B-2: Clear/Drop-Smash Setup (explicit H -> O -> H: clear/drop -> reply -> smash)
             if i >= 2:
                 win3 = evs[i - 2 : i + 1]
                 e0, e1, e2 = win3
                 if (
                     _window_clean(win3)
+                    and h_pid in ("P1", "P2")
                     and e0.observed.hitter_player_id == h_pid
                     and e1.observed.hitter_player_id == o_pid
                     and e0.inferred.canonical_action in ("clear", "drop")
@@ -502,12 +538,15 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                         },
                     )
 
-            # 6) Layer B-3: Net Dominance -> Forced Lift (net -> net -> opp lift, or net -> opp lift)
+            # 6) Layer B-3: Net Dominance -> Forced Lift (explicit H -> O -> H: net -> net -> lift)
             if i >= 2:
                 win3 = evs[i - 2 : i + 1]
                 e0, e1, e2 = win3
                 if (
                     _window_clean(win3)
+                    and h_pid in ("P1", "P2")
+                    and e0.observed.hitter_player_id == h_pid
+                    and e1.observed.hitter_player_id == o_pid
                     and e0.inferred.canonical_action == "net"
                     and e1.inferred.canonical_action == "net"
                     and e2.inferred.canonical_action == "lift"
@@ -526,9 +565,21 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                         },
                     )
 
-        # Layer A-7: Rally Load Milestone (end of long rally >= 8 strokes)
-        if n >= 8:
+        # Layer A-7: Rally Load Milestone (end of long rally >= 8 strokes, honest lower-bound disclosure)
+        n_clean_rally = sum(1 for e in evs if _is_clean_stroke(e))
+        n_anc_unc_rally = sum(1 for e in evs if e.observed.anchor_uncertainty_flag)
+        if n >= 8 and n_clean_rally >= 4:
             dur = round(float(evs[-1].timing.timestamp_sec - evs[0].timing.timestamp_sec), 2)
+            is_lower_bound = (
+                n_clean_rally < n
+                or n_anc_unc_rally > 0
+                or evs[0].rally_status != "COMPLETE"
+            )
+            qual_note = (
+                f" [lower-bound; {n_clean_rally}/{n} clean strokes]"
+                if is_lower_bound
+                else ""
+            )
             emit(
                 "A_GEOMETRY",
                 "RALLY_LOAD_SUMMARY",
@@ -536,9 +587,13 @@ def extract_tactical_patterns(ir_doc: TacticalIRDocument) -> dict[str, Any]:
                 "ALL",
                 [evs[0], evs[-1]],
                 f"Extended Rally ({n} Strokes, {dur:.1f}s)",
-                f"{n}-stroke rally ({dur:.1f}s): P1 covered {cum_disp['P1']:.1f}m vs P2 {cum_disp['P2']:.1f}m.",
+                f"{n}-stroke rally ({dur:.1f}s): P1 covered {cum_disp['P1']:.1f}m vs P2 {cum_disp['P2']:.1f}m{qual_note}.",
                 {
                     "n_strokes": n,
+                    "n_clean_strokes": n_clean_rally,
+                    "n_anchor_uncertain_strokes": n_anc_unc_rally,
+                    "rally_status": evs[0].rally_status,
+                    "is_lower_bound": is_lower_bound,
                     "duration_sec": dur,
                     "p1_cumulative_disp_m": round(cum_disp["P1"], 2),
                     "p2_cumulative_disp_m": round(cum_disp["P2"], 2),

@@ -128,12 +128,24 @@ def run_scoring_fsm(rally_inputs: list[RallyWindowInput]) -> list[RallyScoreResu
 
     results: list[RallyScoreResult] = []
     current_game: int = 1
+    rallies_in_current_game: int = 0
     current_score: ScorePair | None = None
     # Pending re-anchor candidate awaiting 2nd consecutive self-consistent window:
     # tuple of (candidate_score, candidate_game, origin_flag)
     pending_reanchor: tuple[ScorePair, int, str] | None = None
 
+    def _can_rollover() -> bool:
+        # A BWF 21-pt game cannot roll over unless the current game has reached late-game
+        # score (>=19, allowing at most 2 missed set-ending rallies) AND is not a fresh game start.
+        return (
+            current_game < 3
+            and current_score is not None
+            and max(current_score) >= 19
+            and (rallies_in_current_game >= 10 or max(current_score) >= 20)
+        )
+
     for idx, inp in enumerate(rally_inputs):
+        rallies_in_current_game += 1
         flags: list[str] = []
 
         # 1. Handle explicit before_obs (every rally's LIVE_MAIN_CAM opening)
@@ -153,15 +165,16 @@ def run_scoring_fsm(rally_inputs: list[RallyWindowInput]) -> list[RallyScoreResu
                     col_adv = (
                         inp.before_obs.game_col_count is not None
                         and inp.before_obs.game_col_count == current_game + 1
-                        and current_game < 3
+                        and _can_rollover()
                     )
-                    at_set_end = game_winner_of_score(current_score) is not None or bool(
-                        _one_point_game_winners(current_score)
-                    )
+                    at_set_end = (
+                        game_winner_of_score(current_score) is not None
+                        or bool(_one_point_game_winners(current_score))
+                    ) and _can_rollover()
                     if (at_set_end or col_adv) and (b_sc[0] + b_sc[1]) <= 4:
                         # Clean set rollover detected at the start of the new game
-                        if current_game < 3:
-                            current_game += 1
+                        current_game += 1
+                        rallies_in_current_game = 1
                         current_score = b_sc
                         pending_reanchor = None
                     elif b_sc != current_score:
@@ -296,16 +309,18 @@ def run_scoring_fsm(rally_inputs: list[RallyWindowInput]) -> list[RallyScoreResu
             if _is_clean_step(current_score, obs_sc) is not None:
                 pending_reanchor = None
             elif _is_consistent_continuation(cand_sc, obs_sc):
+                if cand_game > current_game:
+                    rallies_in_current_game = 1
                 current_score = cand_sc
                 current_game = cand_game
                 pending_reanchor = None
 
-        # 3. Check Set Rollover transitions
+        # 3. Check Set Rollover transitions (strictly gated on _can_rollover() to prevent double-increment)
         # 3a. Previous rally already ended the set (e.g. 21-14) -> this rally is Game+1 starting at 0-0
         prev_game_won = game_winner_of_score(current_score) is not None
-        if prev_game_won and obs_sc in ((0, 0), (1, 0), (0, 1)):
-            if current_game < 3:
-                current_game += 1
+        if prev_game_won and _can_rollover() and obs_sc in ((0, 0), (1, 0), (0, 1)):
+            current_game += 1
+            rallies_in_current_game = 1
             score_before = (0, 0)
             winner = _is_clean_step(score_before, obs_sc)
             current_score = obs_sc
@@ -365,8 +380,9 @@ def run_scoring_fsm(rally_inputs: list[RallyWindowInput]) -> list[RallyScoreResu
                         score_sync_flags=["SCORE_GAP_REANCHORED"],
                     )
                 )
-            if current_game < 3:
+            if _can_rollover():
                 current_game += 1
+                rallies_in_current_game = 0
             current_score = (0, 0)
             pending_reanchor = None
             continue
@@ -375,12 +391,13 @@ def run_scoring_fsm(rally_inputs: list[RallyWindowInput]) -> list[RallyScoreResu
         if (
             obs.game_col_count is not None
             and obs.game_col_count == current_game + 1
-            and current_game < 3
+            and _can_rollover()
             and (obs_sc[0] + obs_sc[1]) <= 4
         ):
             next_g = current_game + 1
             if obs_sc in ((1, 0), (0, 1)) and prev_game_won:
                 current_game = next_g
+                rallies_in_current_game = 1
                 w_pid = "P1" if obs_sc == (1, 0) else "P2"
                 current_score = obs_sc
                 results.append(
@@ -450,7 +467,9 @@ def run_scoring_fsm(rally_inputs: list[RallyWindowInput]) -> list[RallyScoreResu
         if obs_sc != current_score:
             cand_g = (
                 int(obs.game_col_count)
-                if obs.game_col_count in (1, 2, 3) and int(obs.game_col_count) >= current_game
+                if obs.game_col_count in (1, 2, 3)
+                and int(obs.game_col_count) == current_game + 1
+                and _can_rollover()
                 else current_game
             )
             pending_reanchor = (obs_sc, cand_g, "SCORE_SYNC_CONFLICT")

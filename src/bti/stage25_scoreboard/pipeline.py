@@ -20,6 +20,7 @@ from bti.stage25_scoreboard.ocr import (
 )
 from bti.stage25_scoreboard.roi import (
     ScoreboardROIConfig,
+    build_mid_rally_fallback_timestamps,
     build_rally_sample_plans,
     sample_video_roi_crops,
 )
@@ -127,13 +128,38 @@ def enrich_ir_with_scoreboard(
         enriched.pipeline_metadata.scoreboard_audit = audit
         return TacticalIRDocument.model_validate(enriched.model_dump()), audit
 
-    # 2. Majority-vote per rally window
-    fsm_inputs: list[RallyWindowInput] = []
+    # 2. Majority-vote per rally window (with lazy mid-rally fallback if opening had no scoreboard)
+    lazy_fallback_ts: list[float] = []
+    lazy_fallback_by_rally: dict[int, tuple[float, ...]] = {}
+    initial_b_obs: dict[int, Any] = {}
+
     for p in plans:
         b_obs = None
         if p.before_timestamps_sec:
             b_reads = [readings_by_ms.get(int(round(t * 1000.0))) for t in p.before_timestamps_sec]
             b_obs = vote_window_readings(b_reads, binding.row_to_player, prefer_late_on_step=False)
+            if b_obs.unstable and b_obs.n_valid_frames == 0:
+                fb_ts = build_mid_rally_fallback_timestamps(p)
+                if fb_ts:
+                    lazy_fallback_by_rally[p.rally_id] = fb_ts
+                    lazy_fallback_ts.extend(fb_ts)
+        initial_b_obs[p.rally_id] = b_obs
+
+    # Single-pass lazy video seek ONLY for rallies whose opening had 0 scoreboard readings
+    if lazy_fallback_ts:
+        fb_crops = sample_video_roi_crops(video_path, lazy_fallback_ts, used_box)
+        for ms, crop in fb_crops.items():
+            if ms not in readings_by_ms:
+                readings_by_ms[ms] = reader.read_crop(
+                    crop, timestamp_sec=ms / 1000.0, known_names=known_names or None
+                )
+
+    fsm_inputs: list[RallyWindowInput] = []
+    for p in plans:
+        b_obs = initial_b_obs[p.rally_id]
+        if p.rally_id in lazy_fallback_by_rally:
+            fb_reads = [readings_by_ms.get(int(round(t * 1000.0))) for t in lazy_fallback_by_rally[p.rally_id]]
+            b_obs = vote_window_readings(fb_reads, binding.row_to_player, prefer_late_on_step=False)
         a_reads = [readings_by_ms.get(int(round(t * 1000.0))) for t in p.after_timestamps_sec]
         a_obs = vote_window_readings(a_reads, binding.row_to_player, prefer_late_on_step=True)
         fsm_inputs.append(RallyWindowInput(rally_id=p.rally_id, before_obs=b_obs, after_obs=a_obs))

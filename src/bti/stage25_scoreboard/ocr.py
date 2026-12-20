@@ -527,6 +527,8 @@ def vote_window_readings(
     chosen_pair: tuple[int, int] | None = None
     chosen_cnt = 0
     if prefer_late_on_step and len(ranked) >= 2:
+        # Find any trailing >=2-frame stable cluster `tail_pair` that represents a chronological
+        # +1 step (or set rollover to 0-0) after an earlier >=2-frame stable cluster `early_pair`.
         tail_pair = (valid[-1][1], valid[-1][2])
         tail_run = 0
         for _, p1, p2, _ in reversed(valid):
@@ -534,16 +536,22 @@ def vote_window_readings(
                 tail_run += 1
             else:
                 break
-        if tail_pair != top_pair and tail_run >= min_votes:
-            dp1 = tail_pair[0] - top_pair[0]
-            dp2 = tail_pair[1] - top_pair[1]
-            is_step_up = (dp1 == 1 and dp2 == 0) or (dp1 == 0 and dp2 == 1)
-            is_rollover = tail_pair == (0, 0) and max(top_pair) >= 20
-            early_last_ts = max(t for t, p1, p2, _ in valid if (p1, p2) == top_pair)
+        if tail_run >= min_votes:
             tail_first_ts = min(t for t, p1, p2, _ in valid[-tail_run:])
-            if (is_step_up or is_rollover) and tail_first_ts > early_last_ts:
-                chosen_pair = tail_pair
-                chosen_cnt = tail_run
+            earlier_counts = Counter(
+                (p1, p2) for t, p1, p2, _ in valid if t < tail_first_ts and (p1, p2) != tail_pair
+            )
+            for early_pair, early_cnt in earlier_counts.most_common():
+                if early_cnt < min_votes:
+                    continue
+                dp1 = tail_pair[0] - early_pair[0]
+                dp2 = tail_pair[1] - early_pair[1]
+                is_step_up = (dp1 == 1 and dp2 == 0) or (dp1 == 0 and dp2 == 1)
+                is_rollover = tail_pair == (0, 0) and max(early_pair) >= 20
+                if is_step_up or is_rollover:
+                    chosen_pair = tail_pair
+                    chosen_cnt = tail_run
+                    break
 
     if chosen_pair is None:
         if top_cnt >= min_votes and ratio >= min_ratio:

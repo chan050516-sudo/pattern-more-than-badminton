@@ -30,8 +30,9 @@ class ScoreboardROIConfig:
     sample_fps: float = 1.0
     pre_first_sec: float = 4.0
     rally_start_offsets_sec: tuple[float, ...] = (0.0, 0.8, 1.6)
-    post_rally_offsets_sec: tuple[float, ...] = (3.0, 5.5, 8.0)
-    post_last_rally_offsets_sec: tuple[float, ...] = (2.5, 4.5, 6.5, 8.5)
+    post_rally_head_offsets_sec: tuple[float, ...] = (0.0, 1.5, 3.0, 4.5)
+    post_rally_tail_before_next_sec: tuple[float, ...] = (4.0, 2.5, 1.0, 0.0)
+    post_last_rally_offsets_sec: tuple[float, ...] = (1.5, 2.5, 3.5, 4.5, 5.5, 7.0, 8.5)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -95,16 +96,35 @@ def _linspace_fps(t0: float, t1: float, fps: float) -> tuple[float, ...]:
     return tuple(out)
 
 
+def build_mid_rally_fallback_timestamps(plan: RallySamplePlan) -> tuple[float, ...]:
+    """Return 2-3 lazy fallback timestamps inside LIVE_MAIN_CAM when rally opening had no scoreboard."""
+    dur = plan.end_ts - plan.start_ts
+    if dur < 2.5:
+        return ()
+    cands = [
+        round(plan.start_ts + 3.0, 3),
+        round(0.5 * (plan.start_ts + plan.end_ts), 3),
+        round(plan.end_ts - 1.0, 3),
+    ]
+    lo = plan.start_ts + 1.8
+    hi = plan.end_ts - 0.3
+    out: list[float] = []
+    for t in sorted(set(cands)):
+        if lo <= t <= hi and (not out or t - out[-1] >= 0.6):
+            out.append(t)
+    return tuple(out)
+
+
 def build_rally_sample_plans(
     ir_doc: TacticalIRDocument,
     cfg: ScoreboardROIConfig | None = None,
 ) -> list[RallySamplePlan]:
-    """Build low-overhead sampling plans (~350-450 frames/match).
+    """Build low-overhead dual-segment sampling plans (no 12s hard cutoff).
 
-    Samples 3 frames right inside EVERY rally's guaranteed LIVE_MAIN_CAM opening
-    (`before_timestamps_sec`, capturing exact `score_before` before the rally finishes)
-    plus 3 post-rally frames (`after_timestamps_sec`, capturing set-ending / final-rally
-    updates even when followed by a long set break or broadcast end).
+    - `before_timestamps_sec`: 3 frames at each rally's guaranteed LIVE_MAIN_CAM opening.
+    - `after_timestamps_sec`: head + tail dual-segment sampling across the full inter-rally gap
+      (`end_ts + [0.0, 1.5, 3.0, 4.5]` and `next_start_ts - [4.0, 2.5, 1.0, 0.0]`, deduplicated
+      and sorted), so long replays/delays >12s are still captured cleanly.
     """
     c = cfg or ScoreboardROIConfig()
     by_rally: dict[int, list[StrokeEvent]] = defaultdict(list)
@@ -127,28 +147,32 @@ def build_rally_sample_plans(
         if dur >= 1.6:
             before_list = [round(max(0.0, s_ts + off), 3) for off in c.rally_start_offsets_sec]
         else:
-            # Very short rally: anchor right before/at start so score hasn't incremented yet
             before_list = [
                 round(max(0.0, s_ts - 0.8), 3),
                 round(max(0.0, s_ts), 3),
                 round(max(0.0, s_ts + min(0.5, dur)), 3),
             ]
         if idx == 0:
-            # Add two extra pre-first-rally frames to help lock initial scoreboard layout
             before_list = [round(max(0.0, s_ts - 2.5), 3), round(max(0.0, s_ts - 1.2), 3), *before_list]
 
-        # 2. Sample post-rally frames (clipped before next rally starts so we don't bleed into next point)
+        # 2. Dual-segment (head + tail) sampling across the entire inter-rally gap (no 12s cutoff)
         if idx + 1 < len(spans):
             next_start = spans[idx + 1][1]
-            after_list = [
-                round(e_ts + off, 3)
-                for off in c.post_rally_offsets_sec
-                if (e_ts + off) <= next_start + 1.0
-            ]
-            if len(after_list) < 2:
-                # Tight gap: sample mid-gap and next rally's opening
-                mid = 0.5 * (e_ts + next_start)
-                after_list = [round(mid, 3), round(next_start, 3), round(next_start + 0.8, 3)]
+            raw_after: list[float] = []
+            for off in c.post_rally_head_offsets_sec:
+                t = round(e_ts + off, 3)
+                if t <= next_start + 0.05:
+                    raw_after.append(t)
+            for off in c.post_rally_tail_before_next_sec:
+                t = round(next_start - off, 3)
+                if t >= e_ts - 0.05:
+                    raw_after.append(t)
+            # Deduplicate timestamps closer than 0.4s to avoid redundant seeks
+            dedup_after: list[float] = []
+            for t in sorted(set(raw_after)):
+                if not dedup_after or (t - dedup_after[-1]) >= 0.4:
+                    dedup_after.append(t)
+            after_list = dedup_after if dedup_after else [round(e_ts, 3), round(next_start, 3)]
         else:
             after_list = [round(e_ts + off, 3) for off in c.post_last_rally_offsets_sec]
 

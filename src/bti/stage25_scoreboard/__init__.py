@@ -24,6 +24,7 @@ from bti.stage25_scoreboard.roi import (
     ROI_PRESETS,
     RallySamplePlan,
     ScoreboardROIConfig,
+    build_mid_rally_fallback_timestamps,
     build_rally_sample_plans,
     load_roi_config,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "ScoreboardOCRReader",
     "ScoreboardROIConfig",
     "WindowScoreObservation",
+    "build_mid_rally_fallback_timestamps",
     "build_rally_sample_plans",
     "enrich_ir_with_scoreboard",
     "game_winner_of_score",

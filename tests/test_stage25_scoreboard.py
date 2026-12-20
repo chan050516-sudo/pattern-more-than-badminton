@@ -20,6 +20,8 @@ from bti.stage25_scoreboard import (
     FrameScoreReading,
     RallyWindowInput,
     WindowScoreObservation,
+    build_mid_rally_fallback_timestamps,
+    build_rally_sample_plans,
     parse_score_cell_text,
     resolve_row_to_player,
     run_scoring_fsm,
@@ -112,6 +114,18 @@ def test_window_majority_vote_and_mid_window_step_up() -> None:
     assert not w2.unstable
     assert (w2.p1_score, w2.p2_score) == (5, 1)
 
+    # Mid-window transition with 1 noise frame diluting top-1 ratio below 0.50: still picks late new score!
+    noisy_step = [
+        FrameScoreReading(10.0, "A", "B", 4, 1, 0.99, 1),
+        FrameScoreReading(11.0, "A", "B", 4, 1, 0.99, 1),
+        FrameScoreReading(12.0, "A", "B", 9, 9, 0.65, 1),
+        FrameScoreReading(13.0, "A", "B", 5, 1, 0.99, 1),
+        FrameScoreReading(14.0, "A", "B", 5, 1, 0.99, 1),
+    ]
+    w2b = vote_window_readings(noisy_step, r2p, prefer_late_on_step=True)
+    assert not w2b.unstable
+    assert (w2b.p1_score, w2b.p2_score) == (5, 1)
+
     # Fewer than 2 agreeing frames -> unstable
     bad = [
         FrameScoreReading(10.0, "A", "B", 4, 1, 0.80, 1),
@@ -197,16 +211,20 @@ def test_fsm_deuce_to_30_cap_and_immediate_zero_rollover() -> None:
     assert g2_r.rally_winner == "P1"
 
     # Also verify 20-14 -> immediate (0, 0) rollover uniquely infers P1 won 21-14
+    # and a spurious col=3 right at the start of Game 2 (score 1-0 / 2-0) NEVER double-increments to Game 3!
     roll = run_scoring_fsm([
         RallyWindowInput(1, before_obs=_obs(19, 14), after_obs=_obs(20, 14)),
         RallyWindowInput(2, after_obs=_obs(0, 0, cols=2)),
-        RallyWindowInput(3, after_obs=_obs(0, 1, cols=2)),
+        RallyWindowInput(3, before_obs=_obs(0, 0, cols=2), after_obs=_obs(0, 1, cols=2)),
+        RallyWindowInput(4, before_obs=_obs(0, 1, cols=3), after_obs=_obs(1, 1, cols=3)),
     ])
     assert roll[1].game_number == 1
     assert roll[1].score_after == {"P1": 21, "P2": 14}
     assert roll[1].rally_winner == "P1"
     assert roll[2].game_number == 2
     assert roll[2].rally_winner == "P2"
+    assert roll[3].game_number == 2  # MUST NOT jump to Game 3!
+    assert roll[3].rally_winner == "P1"
 
 
 def test_fsm_missed_rally_reanchor_and_single_glitch_rejection() -> None:
@@ -384,3 +402,38 @@ def test_stage4_scoring_attribution_and_null_when_unscored() -> None:
     assert sa["clutch_vs_regular"]["clutch_ge18"]["p2_wins"] == 1
     assert sa["clutch_vs_regular"]["regular_lt18"]["support_rallies_n"] == 1
     assert sa["clutch_vs_regular"]["regular_lt18"]["p1_wins"] == 1
+
+
+def test_dual_segment_gap_sampling_and_lazy_mid_rally_fallback() -> None:
+    meta = PipelineMetadata(
+        schema_version="3.1.1",
+        match_id="test_dual_seg",
+        time_base="1/15360",
+        court_dimensions_m=(5.18, 13.40),
+        players={"P1": PlayerInfo(name="A"), "P2": PlayerInfo(name="B")},
+        models=ModelVersions(pose="yolo", shuttle="tnv3", stroke_classifier="dual_bigru"),
+        homography_calibration_version="v1",
+    )
+    # Rally 1: 10.0s -> 18.0s, Rally 2: 43.0s -> 51.0s (25s gap > 12s!)
+    e1a = _mk_scored_ev(1, 1, "P1", "serve")
+    e1a.timing.timestamp_sec = 10.0
+    e1b = _mk_scored_ev(1, 2, "P2", "lift")
+    e1b.timing.timestamp_sec = 18.0
+    e2a = _mk_scored_ev(2, 1, "P1", "serve")
+    e2a.timing.timestamp_sec = 43.0
+    e2b = _mk_scored_ev(2, 2, "P2", "smash")
+    e2b.timing.timestamp_sec = 51.0
+
+    doc = TacticalIRDocument(pipeline_metadata=meta, events=[e1a, e1b, e2a, e2b])
+    plans = build_rally_sample_plans(doc)
+    assert len(plans) == 2
+    # Head timestamps near end_ts=18.0 AND tail timestamps near next_start=43.0 (no 12s cutoff!)
+    assert 18.0 in plans[0].after_timestamps_sec
+    assert 22.5 in plans[0].after_timestamps_sec
+    assert 39.0 in plans[0].after_timestamps_sec
+    assert 43.0 in plans[0].after_timestamps_sec
+
+    # Lazy mid-rally fallback returns 2-3 timestamps inside (start+1.8, end-0.3)
+    fb = build_mid_rally_fallback_timestamps(plans[0])
+    assert 2 <= len(fb) <= 3
+    assert all(11.8 <= t <= 17.7 for t in fb)

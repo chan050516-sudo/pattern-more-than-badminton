@@ -104,6 +104,76 @@ def update_bundles_index(
     return out
 
 
+def _swap_pid(pid: str) -> str:
+    if pid == "P1":
+        return "P2"
+    if pid == "P2":
+        return "P1"
+    return pid
+
+
+def sync_viewer_bundle_with_ir(
+    bundle_dir: str | Path,
+    ir_doc: TacticalIRDocument,
+    patterns_doc: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Synchronize an existing `viewer_bundle/` with an enriched/updated TacticalIRDocument.
+
+    Updates `match_tactical_ir.json`, `tactical_patterns.json`, rally `game_number` metadata,
+    and ensures every `tracks/seg_XXXX.json` + `viewer_manifest.json` `top_player_id` /
+    `bottom_player_id` matches `ir_doc` (idempotently applying `P1 <-> P2` swap when
+    `scoreboard_audit.serve_winner_alignment.hitter_pid_swapped` is True).
+    """
+    odir = Path(bundle_dir)
+    if not odir.exists():
+        return {"synced": False, "reason": "bundle_dir_missing"}
+
+    if patterns_doc is None:
+        patterns_doc = extract_tactical_patterns(ir_doc)
+
+    (odir / "match_tactical_ir.json").write_text(ir_doc.model_dump_json(), encoding="utf-8")
+    (odir / "tactical_patterns.json").write_text(
+        json.dumps(patterns_doc, separators=(",", ":")), encoding="utf-8"
+    )
+
+    manifest_path = odir / "viewer_manifest.json"
+    if not manifest_path.exists():
+        return {"synced": True, "shards_swapped": 0}
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    sb_audit = ir_doc.pipeline_metadata.scoreboard_audit or {}
+    target_swapped = bool(sb_audit.get("serve_winner_alignment", {}).get("hitter_pid_swapped", False))
+    already_swapped = bool(manifest.get("hitter_pid_swapped", False))
+    need_flip = target_swapped != already_swapped
+
+    shards_swapped = 0
+    if need_flip:
+        for s_meta in manifest.get("shards", []):
+            s_meta["top_player_id"] = _swap_pid(str(s_meta.get("top_player_id", "UNKNOWN")))
+            s_meta["bottom_player_id"] = _swap_pid(str(s_meta.get("bottom_player_id", "UNKNOWN")))
+            shard_p = odir / str(s_meta["shard"])
+            if shard_p.exists():
+                sp = json.loads(shard_p.read_text(encoding="utf-8"))
+                sp["top_player_id"] = _swap_pid(str(sp.get("top_player_id", "UNKNOWN")))
+                sp["bottom_player_id"] = _swap_pid(str(sp.get("bottom_player_id", "UNKNOWN")))
+                shard_p.write_text(json.dumps(sp, separators=(",", ":")), encoding="utf-8")
+                shards_swapped += 1
+        manifest["hitter_pid_swapped"] = target_swapped
+
+    # Refresh rally game_number in manifest from enriched IR
+    game_by_rid: dict[int, int | None] = {}
+    for ev in ir_doc.events:
+        if ev.rally_id not in game_by_rid and ev.rally_context is not None:
+            game_by_rid[ev.rally_id] = ev.rally_context.game_number
+    for r_meta in manifest.get("rallies", []):
+        rid = int(r_meta["rally_id"])
+        if rid in game_by_rid:
+            r_meta["game_number"] = game_by_rid[rid]
+
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return {"synced": True, "shards_swapped": shards_swapped, "hitter_pid_swapped": target_swapped}
+
+
 def export_viewer_bundle(
     ir_doc: TacticalIRDocument,
     stage1_cache_dir: str | Path,
@@ -123,6 +193,8 @@ def export_viewer_bundle(
     tracks_dir.mkdir(parents=True, exist_ok=True)
 
     s1_idx = json.loads((cdir / "stage1_index.json").read_text(encoding="utf-8"))
+    sb_audit = ir_doc.pipeline_metadata.scoreboard_audit or {}
+    pid_swapped = bool(sb_audit.get("serve_winner_alignment", {}).get("hitter_pid_swapped", False))
     s2_cfg = ir_doc.pipeline_metadata.stage2_config or {}
     sh_conf = float(s2_cfg.get("shuttle_conf_thresh", 0.40))
     sh_max_px = float(s2_cfg.get("max_px_per_frame", 110.0))
@@ -196,10 +268,12 @@ def export_viewer_bundle(
         bot_u = [1 if bool(npz["bot_uncertain"][i]) else 0 for i in range(n)]
 
         shard_name = f"seg_{seg_i:04d}.json"
+        top_pid = _swap_pid(str(sm["top_player_id"])) if pid_swapped else str(sm["top_player_id"])
+        bot_pid = _swap_pid(str(sm["bottom_player_id"])) if pid_swapped else str(sm["bottom_player_id"])
         shard_payload = {
             "shot_id": int(sm["shot_id"]),
-            "top_player_id": str(sm["top_player_id"]),
-            "bottom_player_id": str(sm["bottom_player_id"]),
+            "top_player_id": top_pid,
+            "bottom_player_id": bot_pid,
             "line_alignment_score": round(float(sm["line_alignment_score"]), 3),
             "frames": [int(f) for f in fids],
             "t_ms": t_ms,
@@ -226,8 +300,8 @@ def export_viewer_bundle(
                 "start_sec": round(float(ts_arr[0]), 3),
                 "end_sec": round(float(ts_arr[-1]), 3),
                 "n_frames": n,
-                "top_player_id": str(sm["top_player_id"]),
-                "bottom_player_id": str(sm["bottom_player_id"]),
+                "top_player_id": top_pid,
+                "bottom_player_id": bot_pid,
             }
         )
 
@@ -269,6 +343,7 @@ def export_viewer_bundle(
         "total_rallies": len(rally_index),
         "total_track_frames": total_frames,
         "tracks_total_mb": round(total_bytes / (1024 * 1024), 3),
+        "hitter_pid_swapped": pid_swapped,
         "shards": shard_index,
         "rallies": rally_index,
     }

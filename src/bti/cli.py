@@ -15,7 +15,11 @@ from bti.stage2_events import HitDetectorConfig, compile_match_tactical_ir
 from bti.stage25_scoreboard import enrich_ir_with_scoreboard, load_roi_config
 from bti.stage3_classifier.inference import classify_tactical_ir_with_stage3
 from bti.stage4_tactics import TacticalFilterConfig, export_tactical_report
-from bti.viz import export_viewer_bundle, render_match_debug_highlights
+from bti.viz import (
+    export_viewer_bundle,
+    render_match_debug_highlights,
+    sync_viewer_bundle_with_ir,
+)
 
 
 def _parse_corners(raw: str) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
@@ -236,12 +240,10 @@ def main(argv: list[str] | None = None) -> int:
         out_ir.parent.mkdir(parents=True, exist_ok=True)
         out_ir.write_text(enriched_ir.model_dump_json(indent=2), encoding="utf-8")
         TacticalIRDocument.model_validate_json(out_ir.read_text(encoding="utf-8"))
-        if args.bundle_dir is not None and args.bundle_dir.exists():
-            (args.bundle_dir / "match_tactical_ir.json").write_text(
-                enriched_ir.model_dump_json(indent=2), encoding="utf-8"
-            )
         if args.report_dir is not None:
             export_tactical_report(enriched_ir, out_dir=args.report_dir)
+        if args.bundle_dir is not None and args.bundle_dir.exists():
+            sync_viewer_bundle_with_ir(args.bundle_dir, enriched_ir)
         print(json.dumps(audit, indent=2), flush=True)
         return 0
     return 1
